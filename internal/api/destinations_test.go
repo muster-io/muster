@@ -121,8 +121,9 @@ func (f *fakeDestinations) Create(_ context.Context, r destinations.Requester, i
 		f.list = append(f.list, d)
 		return d, nil
 	}
+	isTest := in.IsTest != nil && *in.IsTest
 	if in.Bridge != nil {
-		d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA6", Type: in.Type,
+		d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA6", Type: in.Type, IsTest: isTest,
 			Name: in.Name, Connection: &in.Bridge.Connection, BridgeChannelID: &in.Bridge.ChannelID,
 			BridgeChannelName: ptr("alerts"), MentionEntries: set, LimiterLimit: in.Limiter.Limit,
 			LimiterPerSeconds: in.Limiter.PerSeconds, Health: destinations.Health{State: "healthy"},
@@ -132,7 +133,7 @@ func (f *fakeDestinations) Create(_ context.Context, r destinations.Requester, i
 		return d, nil
 	}
 	if in.Slack != nil {
-		d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA5", Type: in.Type,
+		d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA5", Type: in.Type, IsTest: isTest,
 			Name: in.Name, Connection: &in.Slack.Connection, SlackChannelID: &in.Slack.ChannelID,
 			SlackChannelName: ptr("alerts"), MentionEntries: set, LimiterLimit: in.Limiter.Limit,
 			LimiterPerSeconds: in.Limiter.PerSeconds, Health: destinations.Health{State: "healthy"},
@@ -142,7 +143,7 @@ func (f *fakeDestinations) Create(_ context.Context, r destinations.Requester, i
 		return d, nil
 	}
 	if in.Telegram != nil {
-		d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA7", Type: in.Type,
+		d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA7", Type: in.Type, IsTest: isTest,
 			Name: in.Name, Connection: &in.Telegram.Connection, TelegramChannelID: &in.Telegram.ChannelID,
 			TelegramChannelTitle: ptr("Muster alerts"), TelegramChannelChatID: ptr("-1001000000001"),
 			TelegramDiscussionGroupID:    ptr("-1001000000002"),
@@ -153,7 +154,7 @@ func (f *fakeDestinations) Create(_ context.Context, r destinations.Requester, i
 		f.list = append(f.list, d)
 		return d, nil
 	}
-	d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA9", Type: in.Type,
+	d := destinations.Destination{ID: int64(len(f.list) + 10), PublicID: "DSAAAAAAAAAAA9", Type: in.Type, IsTest: isTest,
 		Name: in.Name, Connection: &in.Mattermost.Connection, MattermostTeamID: &in.Mattermost.TeamID,
 		MattermostChannelID: &in.Mattermost.ChannelID, MattermostTeamName: ptr("dev"),
 		MattermostChannelName: ptr("alerts"), MentionEntries: set, LimiterLimit: in.Limiter.Limit,
@@ -191,6 +192,9 @@ func (f *fakeDestinations) Update(_ context.Context, r destinations.Requester, i
 	}
 	d := &f.list[i]
 	d.Name, d.LimiterLimit = in.Name, in.Limiter.Limit
+	if in.IsTest != nil {
+		d.IsTest = *in.IsTest
+	}
 	switch {
 	case in.Mattermost != nil:
 		d.MattermostChannelID = &in.Mattermost.ChannelID
@@ -267,7 +271,8 @@ func (f *fakeDestinations) List(_ context.Context, lf destinations.ListFilter) (
 	var page destinations.Page
 	for _, d := range f.list {
 		if lf.After != nil && d.ID <= *lf.After || lf.Type != nil && d.Type != *lf.Type ||
-			lf.Health != nil && d.Health.State != *lf.Health {
+			lf.Health != nil && d.Health.State != *lf.Health ||
+			lf.IsTest != nil && (d.Type == destinations.TypeWebhook || d.IsTest != *lf.IsTest) {
 			continue
 		}
 		if len(page.Destinations) == lf.Limit {
@@ -594,7 +599,8 @@ func TestCreateDestinationAPI(t *testing.T) {
 	var created gen.DestinationCreated
 	decodeInto(t, a, &created)
 	d, err := created.Destination.AsMattermostDestination()
-	if err != nil || !created.SigningSecret.IsNull() || d.Id != "DSAAAAAAAAAAA9" || d.TeamName.MustGet() != "dev" ||
+	if err != nil || d.IsTest == nil || *d.IsTest || !created.SigningSecret.IsNull() ||
+		d.Id != "DSAAAAAAAAAAA9" || d.TeamName.MustGet() != "dev" ||
 		d.ChannelName.MustGet() != "alerts" || d.Limiter.Limit != 5 || d.ConnectionId != "CNAAAAAAAAAAA1" {
 		t.Errorf("created %+v, %v: %s", d, err, a.body)
 	}
@@ -2487,5 +2493,146 @@ func TestDestinationRefusesSimulatedDraft(t *testing.T) {
 		if a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/profile_draft/"+key) || len(render.profiles) != 0 || len(fd.sources) != 0 {
 			t.Fatalf("unexpected test for %s: %d %s, %+v", key, a.status, a.body, fd.test)
 		}
+	}
+}
+
+func TestDestinationTestMarkAPI(t *testing.T) {
+	const base = "/api/v1/destinations"
+	for _, typ := range []string{"mattermost", "telegram", "bridge", "slack"} {
+		t.Run(typ, func(t *testing.T) {
+			x, fd, _ := newDestinationsAPI(t)
+			var in map[string]any
+			if err := json.Unmarshal([]byte(mattermostBody), &in); err != nil {
+				t.Fatal(err)
+			}
+			in["type"], in["is_test"] = typ, true
+			if typ != "mattermost" {
+				delete(in, "team_id")
+			}
+			a := x.as(t, destinationsWriter, http.MethodPost, base, mustJSON(t, in))
+			if a.status != http.StatusCreated || a.header.Get("ETag") != `"1"` ||
+				a.json(t)["destination"].(map[string]any)["is_test"] != true {
+				t.Fatalf("create marked: %d %s", a.status, a.body)
+			}
+			path := a.header.Get("Location")
+			a = x.as(t, destinationsReader, http.MethodGet, path, "")
+			if a.status != http.StatusOK || a.json(t)["is_test"] != true {
+				t.Fatalf("get marked: %d %s", a.status, a.body)
+			}
+			delete(in, "is_test")
+			in["name"] = "renamed"
+			a = x.as(t, destinationsWriter, http.MethodPut, path, mustJSON(t, in), "If-Match", `"1"`)
+			if a.status != http.StatusOK || a.json(t)["is_test"] != true || fd.saved[1].IsTest != nil {
+				t.Fatalf("legacy update: %d %s", a.status, a.body)
+			}
+			in["is_test"] = false
+			body := mustJSON(t, in)
+			if a = x.as(t, destinationsWriter, http.MethodPut, path, body); a.status != http.StatusPreconditionRequired {
+				t.Fatalf("missing If-Match: %d %s", a.status, a.body)
+			}
+			a = x.as(t, destinationsWriter, http.MethodPut, path, body, "If-Match", `"1"`)
+			if a.status != http.StatusPreconditionFailed {
+				t.Fatalf("stale If-Match: %d %s", a.status, a.body)
+			}
+			a = x.as(t, destinationsWriter, http.MethodPut, path, body, "If-Match", `"2"`)
+			if a.status != http.StatusOK || a.header.Get("ETag") != `"3"` || a.json(t)["is_test"] != false {
+				t.Fatalf("clear mark: %d %s", a.status, a.body)
+			}
+		})
+	}
+}
+
+func TestDestinationTestMarkListAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	fd.list[1].IsTest = true
+	const base = "/api/v1/destinations"
+	for _, tc := range []struct {
+		query string
+		mark  bool
+		id    string
+	}{
+		{"?is_test=true&health=broken", true, telegramID},
+		{"?is_test=false", false, mattermostID},
+	} {
+		a := x.as(t, destinationsReader, http.MethodGet, base+tc.query, "")
+		if a.status != http.StatusOK {
+			t.Fatalf("list %s: %d %s", tc.query, a.status, a.body)
+		}
+		items := a.json(t)["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != tc.id || items[0].(map[string]any)["is_test"] != tc.mark {
+			t.Fatalf("list %s: %s", tc.query, a.body)
+		}
+	}
+	a := x.as(t, destinationsReader, http.MethodGet, base, "")
+	if a.status != http.StatusOK || len(a.json(t)["items"].([]any)) != 3 || fd.filters[2].IsTest != nil {
+		t.Fatalf("list without filter: %d %s", a.status, a.body)
+	}
+	a = x.as(t, destinationsReader, http.MethodGet, base+"/"+webhookID, "")
+	if _, found := a.json(t)["is_test"]; found || a.status != http.StatusOK {
+		t.Fatalf("webhook exposes a mark: %d %s", a.status, a.body)
+	}
+	for _, value := range []string{"true", "false", "null"} {
+		body := `{"is_test":` + value + "," + webhookBody[1:]
+		for _, a := range []answer{
+			x.as(t, destinationsWriter, http.MethodPost, base, body),
+			x.as(t, destinationsWriter, http.MethodPut, base+"/"+webhookID, body, "If-Match", `"5"`),
+		} {
+			if a.status != http.StatusUnprocessableEntity || problemErrors(t, a)[0]["pointer"] != "/is_test" {
+				t.Fatalf("webhook with is_test=%s: %d %s", value, a.status, a.body)
+			}
+		}
+	}
+	if len(fd.saved) != 0 {
+		t.Fatal("saved unsupported webhook field")
+	}
+}
+
+type destinationMarkSessions struct {
+	*fakeSessions
+	permissions []auth.Permission
+}
+
+func (s *destinationMarkSessions) Permissions(auth.Session) []auth.Permission { return s.permissions }
+
+func TestDestinationTestMarkPermissions(t *testing.T) {
+	const path = "/api/v1/destinations/" + mattermostID
+	body := `{"is_test":true,` + mattermostBody[1:]
+	for _, actor := range []string{"user", "personal token", "service account"} {
+		t.Run(actor, func(t *testing.T) {
+			x, fd, _ := newDestinationsAPI(t)
+			sessions := &destinationMarkSessions{fakeSessions: x.sessions}
+			x.srv.sessions = sessions
+			headers := []string{"Cookie", "admin-cookie", auth.CSRFHeader, "csrf-admin-cookie"}
+			permissions := &sessions.permissions
+			want := audit.User(1, "SRAAAAAAAAAAAA")
+			if actor != "user" {
+				token := destinationsWriter
+				if actor == "service account" {
+					token = serviceToken
+				}
+				id := x.srv.tokens.(*fakeTokens).idents[token]
+				headers, permissions, want = bearer(token), &id.Permissions, id.Actor()
+			}
+			mark := func() answer {
+				return x.call(t, http.MethodPut, path, body, append(headers, "If-Match", `"2"`)...)
+			}
+			*permissions = []auth.Permission{"destinations:read", "destinations:test"}
+			a := x.call(t, http.MethodPost, "/api/v1/destinations", body, headers...)
+			if a.status != http.StatusForbidden || len(fd.saved) != 0 {
+				t.Fatalf("create marked without write permission: %d %s", a.status, a.body)
+			}
+			if a := mark(); a.status != http.StatusForbidden || len(fd.saved) != 0 {
+				t.Fatalf("mark without write permission: %d %s", a.status, a.body)
+			}
+			*permissions = []auth.Permission{"destinations:read", "destinations:write"}
+			if a := mark(); a.status != http.StatusOK || a.json(t)["is_test"] != true ||
+				len(fd.by) != 1 || fd.by[0].Actor != want {
+				t.Fatalf("mark with write permission: %d %s, requesters %+v", a.status, a.body, fd.by)
+			}
+			a = x.call(t, http.MethodPost, path+"/tests", `{"source":{"kind":"example"}}`, headers...)
+			if a.status != http.StatusForbidden || len(fd.sources) != 0 {
+				t.Fatalf("send without test permission: %d %s", a.status, a.body)
+			}
+		})
 	}
 }

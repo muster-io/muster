@@ -1067,6 +1067,70 @@ export const ApplyMessageProfileChangeResponse = zod.object({
 })
 
 /**
+ * Requires destinations:test, destinations:read and templates:preview together, including
+ * token scopes. Checks the current Connection, bot, channel and applicable limits through
+ * interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+ * work or change Broken. Available for isolated development checks before editor activation.
+ * Show the returned Destination name and actual address, including the linked Telegram
+ * discussion. For an ordinary Destination require explicit acknowledgement before opening
+ * the session. A marker never grants access.
+ * To check a previous confirmation, repeat the same request with confirmation. A changed
+ * binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+ * target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+ * @summary Check the actual Destination for an Editor test session
+ */
+export const previewMessageTestTargetBodyDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageTestTargetBodyEditorIdMax = 128;
+
+
+export const previewMessageTestTargetBodyEditorIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$');
+export const previewMessageTestTargetBodyConfirmationMax = 256;
+
+
+
+export const PreviewMessageTestTargetBody = zod.object({
+  "destination_id": zod.string().regex(previewMessageTestTargetBodyDestinationIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "editor_id": zod.string().min(1).max(previewMessageTestTargetBodyEditorIdMax).regex(previewMessageTestTargetBodyEditorIdRegExp).describe('A fresh client-generated ID for this editor instance. Confers no access by itself.'),
+  "confirmation": zod.string().min(1).max(previewMessageTestTargetBodyConfirmationMax).optional().describe('Optional opaque proof from a previous check of this target in this editor.')
+})
+
+export const previewMessageTestTargetResponseDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageTestTargetResponseConnectionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const previewMessageTestTargetResponseCapabilitiesEditMaxAgeSecondsMin = 0;
+
+export const previewMessageTestTargetResponseCapabilitiesDeleteMaxAgeSecondsMin = 0;
+
+
+
+export const PreviewMessageTestTargetResponse = zod.object({
+  "destination_id": zod.string().regex(previewMessageTestTargetResponseDestinationIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "destination_name": zod.string(),
+  "destination_etag": zod.string().describe('The quoted ETag of the checked Destination.'),
+  "connection_id": zod.string().regex(previewMessageTestTargetResponseConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "channel": zod.enum(['mattermost', 'telegram', 'slack', 'bridge']),
+  "team_id": zod.string().optional().describe('The Mattermost team or Slack workspace ID.'),
+  "chat_id": zod.string().min(1).describe('The channel ID used for a Root message. A numeric chat ID for Telegram.'),
+  "chat_name": zod.string().optional().describe('Current display name from the messenger, when available.'),
+  "discussion_chat_id": zod.string().optional().describe('Numeric ID of the linked Telegram discussion group for replies.'),
+  "discussion_name": zod.string().optional().describe('Current Telegram discussion group title, when available.'),
+  "is_test": zod.boolean(),
+  "confirmation_required": zod.boolean().describe('True for an ordinary Destination. Show a warning and require explicit acknowledgement.'),
+  "confirmation": zod.string().min(1).describe('Opaque proof bound to the Organization, actor, editor, Destination and Connection revisions, bot, actual address and checked capabilities. Every use requires current permissions.'),
+  "capabilities": zod.object({
+  "publish": zod.boolean(),
+  "reply": zod.boolean(),
+  "edit_root": zod.boolean(),
+  "edit_reply": zod.boolean(),
+  "delete_root": zod.boolean(),
+  "delete_reply": zod.boolean(),
+  "edit_max_age_seconds": zod.int().min(previewMessageTestTargetResponseCapabilitiesEditMaxAgeSecondsMin).optional().describe('Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.'),
+  "delete_max_age_seconds": zod.int().min(previewMessageTestTargetResponseCapabilitiesDeleteMaxAgeSecondsMin).optional().describe('Upper age bound for removal when known. Omission gives no guarantee of removal.')
+}).describe('Eligibility at the time of the target check. Each operation checks current rights, age and\nthe exact address again. A reply needs a confirmed root and, on Telegram, the corresponding\ndiscussion copy. No channel guarantees recovery of an unknown message by a local key.\n')
+})
+
+/**
  * Available after activation. Nothing is saved, queued or sent.
  * Requires templates:preview and the read permission of each referenced Message profile, Route,
  * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both

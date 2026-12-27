@@ -18,18 +18,39 @@ import (
 	"time"
 )
 
-// v0.2.5 can have the same dev version label as the candidate.
-const baseline = "0095e25396c89bfa23ebc4ad3f55c825ffed1433"
+// All three builds can have the same development version label.
+const (
+	baseline       = "0095e25396c89bfa23ebc4ad3f55c825ffed1433"
+	profileRelease = "905ab81c0c8945d53e6865593e55bf32da974162"
+	baselineSchema = 87
+	profileSchema  = 95
+	editorSchema   = 96
+)
 
 type artifact struct {
-	path, version, revision, digest string
+	path, version, commit, revision, digest string
 }
 
 func (a artifact) String() string {
-	return fmt.Sprintf("muster %s (commit %s) sha256=%s", a.version, a.revision, a.digest)
+	return fmt.Sprintf("muster %s (commit %s) vcs.revision=%s sha256=%s", a.version, a.commit, a.revision, a.digest)
 }
 
-var versionLine = regexp.MustCompile(`^muster ([^[:space:]]+) \(commit ([0-9a-fA-F]{7,40})\)$`)
+func (a artifact) previousSchema() uint {
+	switch a.revision {
+	case baseline:
+		return baselineSchema
+	case profileRelease:
+		return profileSchema
+	default:
+		return 0
+	}
+}
+
+var (
+	fullRevision = regexp.MustCompile("^[0-9a-f]{40}$")
+	fullDigest   = regexp.MustCompile("^[0-9a-f]{64}$")
+	versionLine  = regexp.MustCompile(`^muster ([^[:space:]]+) \(commit ([0-9a-fA-F]{7,40})\)$`)
+)
 
 func identify(line, vcs string) (artifact, error) {
 	parts := versionLine.FindStringSubmatch(strings.TrimSpace(line))
@@ -37,10 +58,10 @@ func identify(line, vcs string) (artifact, error) {
 		return artifact{}, errors.New("expected muster version with an explicit Git revision")
 	}
 	rev := strings.ToLower(parts[2])
-	if vcs != "" && !strings.HasPrefix(vcs, rev) {
+	if !fullRevision.MatchString(vcs) || !strings.HasPrefix(vcs, rev) {
 		return artifact{}, errors.New("muster version disagrees with the embedded Git revision")
 	}
-	return artifact{version: parts[1], revision: rev}, nil
+	return artifact{version: parts[1], commit: rev, revision: vcs}, nil
 }
 
 func inspect(ctx context.Context, path string) (artifact, error) {
@@ -68,11 +89,22 @@ func inspect(ctx context.Context, path string) (artifact, error) {
 	if err != nil || build.Path != "github.com/muster-io/muster/cmd/muster" {
 		return artifact{}, errors.New("expected the Go executable built from cmd/muster")
 	}
-	var vcs string
+	var vcs, revision, modified string
 	for _, v := range build.Settings {
-		if v.Key == "vcs.revision" {
+		switch v.Key {
+		case "vcs":
 			vcs = v.Value
+		case "vcs.revision":
+			revision = v.Value
+		case "vcs.modified":
+			modified = v.Value
 		}
+	}
+	if vcs != "git" || modified != "false" || !fullRevision.MatchString(revision) {
+		return artifact{}, errors.New("expected a clean Git build with a full vcs.revision")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return artifact{}, err
 	}
 	digest := sha256.New()
 	if _, err := io.Copy(digest, f); err != nil {
@@ -86,7 +118,7 @@ func inspect(ctx context.Context, path string) (artifact, error) {
 	if err != nil {
 		return artifact{}, fmt.Errorf("run muster version: %w", err)
 	}
-	a, err := identify(string(out), vcs)
+	a, err := identify(string(out), revision)
 	if err != nil {
 		return artifact{}, err
 	}
@@ -95,12 +127,31 @@ func inspect(ctx context.Context, path string) (artifact, error) {
 	return a, nil
 }
 
-func distinct(old, next artifact) error {
-	if old.digest == next.digest || strings.HasPrefix(old.revision, next.revision) || strings.HasPrefix(next.revision, old.revision) {
+func distinct(old, next artifact, expected string) error {
+	if old.digest == next.digest || old.revision == next.revision {
 		return errors.New("upgrade-check refuses identical binaries or revisions")
 	}
-	if !strings.HasPrefix(baseline, old.revision) {
-		return errors.New("PREVIOUS_MUSTER must be built from v0.2.5 (" + baseline + ")")
+	if !fullDigest.MatchString(old.digest) || !fullDigest.MatchString(next.digest) {
+		return errors.New("expected two complete executable SHA-256 digests")
+	}
+	if old.previousSchema() == 0 {
+		return errors.New("PREVIOUS_MUSTER must be built from v0.2.5 (" + baseline + ") or C-44 (" + profileRelease + ")")
+	}
+	if !fullRevision.MatchString(expected) || next.revision != expected || next.previousSchema() != 0 {
+		return errors.New("CANDIDATE_MUSTER must be built from the checkout under test")
+	}
+	return nil
+}
+
+// Verify the bytes again before a migration or restart. A replacement at
+// the same path can still print the original version line.
+func (a artifact) verify(ctx context.Context) error {
+	current, err := inspect(ctx, a.path)
+	if err != nil {
+		return err
+	}
+	if current != a {
+		return errors.New("the executable changed after the upgrade preflight")
 	}
 	return nil
 }
@@ -114,5 +165,5 @@ func inputs(ctx context.Context) (artifact, artifact, error) {
 	if err != nil {
 		return artifact{}, artifact{}, fmt.Errorf("CANDIDATE_MUSTER: %w", err)
 	}
-	return old, next, distinct(old, next)
+	return old, next, distinct(old, next, os.Getenv("UPGRADE_CANDIDATE_REVISION"))
 }

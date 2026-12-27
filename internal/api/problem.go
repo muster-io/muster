@@ -33,6 +33,7 @@ import (
 	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/messagetests"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/oidc"
 	"github.com/muster-io/muster/internal/organization"
@@ -94,6 +95,8 @@ const (
 	codeOIDCRecheckRequired   = "oidc_recheck_required"
 	codeBuiltinImmutable      = "builtin_immutable"
 	codeProfileImpactRequired = "profile_impact_required"
+	codeTestTargetChanged     = "message_test_target_changed"
+	codeTestTargetUnavailable = "message_test_target_unavailable"
 	codeSuggestionObsolete    = "suggestion_obsolete"
 	codeInUse                 = "in_use"
 	codeCheckFailed           = "destination_check_failed"
@@ -537,6 +540,10 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		return forbidden(gen.LinkRulesRead)
 	case errors.Is(err, organization.ErrProfileImpactRequired):
 		return problem(http.StatusConflict, typeConflict, codeProfileImpactRequired, "Analyse and confirm the dependent Message profile changes first.")
+	case errors.Is(err, messagetests.ErrChanged):
+		return problem(http.StatusConflict, typeConflict, codeTestTargetChanged, "Check the Destination again before confirming it.")
+	case errors.Is(err, messagetests.ErrUnavailable):
+		return problem(http.StatusConflict, typeConflict, codeTestTargetUnavailable, "The messenger target could not be verified.")
 	case errors.Is(err, messageprofiles.ErrNotFound):
 		return problem(http.StatusNotFound, typeNotFound, "", "No such Message profile.")
 	case errors.Is(err, links.ErrTableNotFound):

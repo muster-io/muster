@@ -606,10 +606,11 @@ e2e-web: dev-db build web-browsers ## Run the Playwright specs of the SPA (web/e
 # Deliberately no build, dev-db, template, or shard. The binaries are inputs and
 # the first replica expands an empty database only as far as its own release.
 upgrade-check: ## Exercise PREVIOUS_MUSTER and CANDIDATE_MUSTER on disposable PostgreSQL 14 and 17 (needs Docker)
-	@: "$${PREVIOUS_MUSTER:?supply the path to the v0.2.5 executable}" "$${CANDIDATE_MUSTER:?supply the candidate executable}"; \
+	@: "$${PREVIOUS_MUSTER:?supply the v0.2.5 or C-44 executable}" "$${CANDIDATE_MUSTER:?supply the candidate executable}"; \
 	case "$$PREVIOUS_MUSTER" in /*) ;; *) export PREVIOUS_MUSTER="$$PWD/$$PREVIOUS_MUSTER";; esac; \
 	case "$$CANDIDATE_MUSTER" in /*) ;; *) export CANDIDATE_MUSTER="$$PWD/$$CANDIDATE_MUSTER";; esac; \
-	$(GO) test -tags e2e,integration -count=1 -timeout 15m -v ./test/upgrade
+	upgrade_commit=$$(git rev-parse --verify HEAD) || exit 1; \
+	UPGRADE_CANDIDATE_REVISION="$$upgrade_commit" $(GO) test -tags e2e,integration -count=1 -timeout 15m -v ./test/upgrade
 
 load-test: ## Run the load test against a running muster dev
 	$(GO) run ./test/load $(LOAD_TEST_FLAGS)

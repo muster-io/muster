@@ -75,7 +75,7 @@ export const getGetMeUrl = () => {
 }
 
 /**
- * The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
+ * The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for Message profiles and `message_tests_ready` for Editor test sessions. Check the caller's Permissions separately. A missing readiness field means false.
  * @summary Read own profile
  */
 export const getMe = async ( options?: Parameters<typeof apiFetch>[1]): Promise<Me> => {

@@ -15,6 +15,8 @@ import type { PublicId } from './publicId';
  */
 export interface BridgeDestinationInput {
   type: BridgeDestinationInputType;
+  /** Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value. */
+  is_test?: boolean;
   /** @minLength 1 */
   name: string;
   /** A Bridge Connection. */

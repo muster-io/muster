@@ -2815,6 +2815,30 @@ func (e MessageProfileUpgradeStatusPhase) Valid() bool {
 	}
 }
 
+// Defines values for MessageTestTargetChannel.
+const (
+	MessageTestTargetChannelBridge     MessageTestTargetChannel = "bridge"
+	MessageTestTargetChannelMattermost MessageTestTargetChannel = "mattermost"
+	MessageTestTargetChannelSlack      MessageTestTargetChannel = "slack"
+	MessageTestTargetChannelTelegram   MessageTestTargetChannel = "telegram"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestTargetChannel enum.
+func (e MessageTestTargetChannel) Valid() bool {
+	switch e {
+	case MessageTestTargetChannelBridge:
+		return true
+	case MessageTestTargetChannelMattermost:
+		return true
+	case MessageTestTargetChannelSlack:
+		return true
+	case MessageTestTargetChannelTelegram:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Messenger.
 const (
 	MessengerBridge     Messenger = "bridge"
@@ -7014,6 +7038,9 @@ type BridgeDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter `destination.bridge.limiter`: the form proposes 30 requests per minute, sends and edits together, or half of the Connection's `info.limits.send_per_second_per_channel` when its info has it.
 	Limiter Limiter `json:"limiter"`
 
@@ -7057,6 +7084,9 @@ type BridgeDestinationInput struct {
 
 	// ConnectionId A Bridge Connection.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter `destination.bridge.limiter`: the form proposes 30 requests per minute, sends and edits together, or half of the Connection's `info.limits.send_per_second_per_channel` when its info has it.
 	Limiter Limiter `json:"limiter"`
@@ -7824,7 +7854,7 @@ type DestinationHealth struct {
 	State  HealthState                  `json:"state"`
 }
 
-// DestinationInput A Destination as written; `type` selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`.
+// DestinationInput A Destination as written. The type selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`. Only messenger Destinations accept `is_test`. Supplying it on an Outgoing webhook returns 422 at `/is_test`.
 type DestinationInput struct {
 	union json.RawMessage
 }
@@ -9405,6 +9435,9 @@ type MattermostDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
 
@@ -9448,6 +9481,9 @@ type MattermostDestinationInput struct {
 
 	// ConnectionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
@@ -9503,6 +9539,9 @@ type MattermostLinkStarted struct {
 type Me struct {
 	// MessageProfilesReady True once Message profile activation has committed for the Organization. Treat an absent field as false. The flag grants no permissions and discloses no upgrade counts.
 	MessageProfilesReady *bool `json:"message_profiles_ready,omitempty"`
+
+	// MessageTestsReady True when this server and the Organization are ready for Editor test sessions. Independent of the marker and permissions. A missing field or a failed check means false. This can return to false during a rolling update.
+	MessageTestsReady *bool `json:"message_tests_ready,omitempty"`
 
 	// Permissions Effective Permissions of the caller, narrowed by the token if one is used.
 	Permissions []Permission `json:"permissions"`
@@ -10192,6 +10231,79 @@ type MessageStatusStylesInput struct {
 	Resolved     StatusStyleInput `json:"resolved"`
 	Snoozed      StatusStyleInput `json:"snoozed"`
 	Storm        StatusStyleInput `json:"storm"`
+}
+
+// MessageTestCapabilities Eligibility at the time of the target check. Each operation checks current rights, age and
+// the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
+// discussion copy. No channel guarantees recovery of an unknown message by a local key.
+type MessageTestCapabilities struct {
+	// DeleteMaxAgeSeconds Upper age bound for removal when known. Omission gives no guarantee of removal.
+	DeleteMaxAgeSeconds *int64 `json:"delete_max_age_seconds,omitempty"`
+	DeleteReply         bool   `json:"delete_reply"`
+	DeleteRoot          bool   `json:"delete_root"`
+
+	// EditMaxAgeSeconds Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.
+	EditMaxAgeSeconds *int64 `json:"edit_max_age_seconds,omitempty"`
+	EditReply         bool   `json:"edit_reply"`
+	EditRoot          bool   `json:"edit_root"`
+	Publish           bool   `json:"publish"`
+	Reply             bool   `json:"reply"`
+}
+
+// MessageTestTarget defines model for MessageTestTarget.
+type MessageTestTarget struct {
+	// Capabilities Eligibility at the time of the target check. Each operation checks current rights, age and
+	// the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
+	// discussion copy. No channel guarantees recovery of an unknown message by a local key.
+	Capabilities MessageTestCapabilities  `json:"capabilities"`
+	Channel      MessageTestTargetChannel `json:"channel"`
+
+	// ChatId The channel ID used for a Root message. A numeric chat ID for Telegram.
+	ChatId string `json:"chat_id"`
+
+	// ChatName Current display name from the messenger, when available.
+	ChatName *string `json:"chat_name,omitempty"`
+
+	// Confirmation Opaque proof bound to the Organization, actor, editor, Destination and Connection revisions, bot, actual address and checked capabilities. Every use requires current permissions.
+	Confirmation string `json:"confirmation"`
+
+	// ConfirmationRequired True for an ordinary Destination. Show a warning and require explicit acknowledgement.
+	ConfirmationRequired bool `json:"confirmation_required"`
+
+	// ConnectionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	ConnectionId PublicId `json:"connection_id"`
+
+	// DestinationEtag The quoted ETag of the checked Destination.
+	DestinationEtag string `json:"destination_etag"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId   PublicId `json:"destination_id"`
+	DestinationName string   `json:"destination_name"`
+
+	// DiscussionChatId Numeric ID of the linked Telegram discussion group for replies.
+	DiscussionChatId *string `json:"discussion_chat_id,omitempty"`
+
+	// DiscussionName Current Telegram discussion group title, when available.
+	DiscussionName *string `json:"discussion_name,omitempty"`
+	IsTest         bool    `json:"is_test"`
+
+	// TeamId The Mattermost team or Slack workspace ID.
+	TeamId *string `json:"team_id,omitempty"`
+}
+
+// MessageTestTargetChannel defines model for MessageTestTarget.Channel.
+type MessageTestTargetChannel string
+
+// MessageTestTargetInput defines model for MessageTestTargetInput.
+type MessageTestTargetInput struct {
+	// Confirmation Optional opaque proof from a previous check of this target in this editor.
+	Confirmation *string `json:"confirmation,omitempty"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId PublicId `json:"destination_id"`
+
+	// EditorId A fresh client-generated ID for this editor instance. Confers no access by itself.
+	EditorId string `json:"editor_id"`
 }
 
 // Messenger defines model for Messenger.
@@ -12792,6 +12904,9 @@ type SlackDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter `destination.slack.limiter`: the form proposes 30 requests per minute, sends and edits together.
 	Limiter Limiter `json:"limiter"`
 
@@ -12835,6 +12950,9 @@ type SlackDestinationInput struct {
 
 	// ConnectionId A Slack Connection.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter `destination.slack.limiter`: the form proposes 30 requests per minute, sends and edits together.
 	Limiter Limiter `json:"limiter"`
@@ -13483,6 +13601,9 @@ type TelegramDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
 
@@ -13526,6 +13647,9 @@ type TelegramDestinationInput struct {
 
 	// ConnectionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
@@ -15355,6 +15479,10 @@ type ListDestinationsParams struct {
 	// Type Filter by type.
 	Type *DestinationType `form:"type,omitempty" json:"type,omitempty"`
 
+	// IsTest Select marked (true) or ordinary (false) messenger Destinations. Both values exclude
+	// Outgoing webhooks. Omit this filter to include all types.
+	IsTest *bool `form:"is_test,omitempty" json:"is_test,omitempty"`
+
 	// Health Filter by health.
 	Health *HealthState `form:"health,omitempty" json:"health,omitempty"`
 
@@ -16099,6 +16227,9 @@ type CreateMessageProfileJSONRequestBody = CreateMessageProfileInput
 
 // UpdateMessageProfileJSONRequestBody defines body for UpdateMessageProfile for application/json ContentType.
 type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
+
+// PreviewMessageTestTargetJSONRequestBody defines body for PreviewMessageTestTarget for application/json ContentType.
+type PreviewMessageTestTargetJSONRequestBody = MessageTestTargetInput
 
 // UpdateOidcSettingsJSONRequestBody defines body for UpdateOidcSettings for application/json ContentType.
 type UpdateOidcSettingsJSONRequestBody = OidcSettingsInput
@@ -18860,7 +18991,7 @@ type ClientInterface interface {
 
 	// UpdateDestinationWithBody Update Destination
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -18869,7 +19000,7 @@ type ClientInterface interface {
 
 	// UpdateDestination Update Destination
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19424,7 +19555,7 @@ type ClientInterface interface {
 
 	// GetMe Read own profile
 	//
-	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
+	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for Message profiles and `message_tests_ready` for Editor test sessions. Check the caller's Permissions separately. A missing readiness field means false.
 	//
 	// Corresponds with GET /me (the `GetMe` operationId).
 	GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20124,6 +20255,42 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
 	UpdateMessageProfile(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewMessageTestTargetWithBody Check the actual Destination for an Editor test session
+	//
+	// Requires destinations:test, destinations:read and templates:preview together, including
+	// token scopes. Checks the current Connection, bot, channel and applicable limits through
+	// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+	// work or change Broken. Available for isolated development checks before editor activation.
+	// Show the returned Destination name and actual address, including the linked Telegram
+	// discussion. For an ordinary Destination require explicit acknowledgement before opening
+	// the session. A marker never grants access.
+	// To check a previous confirmation, repeat the same request with confirmation. A changed
+	// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+	// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+	PreviewMessageTestTargetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewMessageTestTarget Check the actual Destination for an Editor test session
+	//
+	// Requires destinations:test, destinations:read and templates:preview together, including
+	// token scopes. Checks the current Connection, bot, channel and applicable limits through
+	// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+	// work or change Broken. Available for isolated development checks before editor activation.
+	// Show the returned Destination name and actual address, including the linked Telegram
+	// discussion. For an ordinary Destination require explicit acknowledgement before opening
+	// the session. A marker never grants access.
+	// To check a previous confirmation, repeat the same request with confirmation. A changed
+	// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+	// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+	PreviewMessageTestTarget(ctx context.Context, body PreviewMessageTestTargetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetOidcSettings Read OIDC settings
 	//
@@ -21970,7 +22137,7 @@ func (c *Client) GetDestination(ctx context.Context, destinationId DestinationId
 
 // UpdateDestinationWithBody Update Destination
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 //
 // Takes any type of body and a specified content type.
 //
@@ -21989,7 +22156,7 @@ func (c *Client) UpdateDestinationWithBody(ctx context.Context, destinationId De
 
 // UpdateDestination Update Destination
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23274,7 +23441,7 @@ func (c *Client) EndMaintenanceWindow(ctx context.Context, maintenanceWindowId M
 
 // GetMe Read own profile
 //
-// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
+// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for Message profiles and `message_tests_ready` for Editor test sessions. Check the caller's Permissions separately. A missing readiness field means false.
 //
 // Corresponds with GET /me (the `GetMe` operationId).
 func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -24635,6 +24802,62 @@ func (c *Client) UpdateMessageProfileWithBody(ctx context.Context, profileId Mes
 // Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
 func (c *Client) UpdateMessageProfile(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateMessageProfileRequest(c.Server, profileId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewMessageTestTargetWithBody Check the actual Destination for an Editor test session
+//
+// Requires destinations:test, destinations:read and templates:preview together, including
+// token scopes. Checks the current Connection, bot, channel and applicable limits through
+// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+// work or change Broken. Available for isolated development checks before editor activation.
+// Show the returned Destination name and actual address, including the linked Telegram
+// discussion. For an ordinary Destination require explicit acknowledgement before opening
+// the session. A marker never grants access.
+// To check a previous confirmation, repeat the same request with confirmation. A changed
+// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+func (c *Client) PreviewMessageTestTargetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewMessageTestTargetRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewMessageTestTarget Check the actual Destination for an Editor test session
+//
+// Requires destinations:test, destinations:read and templates:preview together, including
+// token scopes. Checks the current Connection, bot, channel and applicable limits through
+// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+// work or change Broken. Available for isolated development checks before editor activation.
+// Show the returned Destination name and actual address, including the linked Telegram
+// discussion. For an ordinary Destination require explicit acknowledgement before opening
+// the session. A marker never grants access.
+// To check a previous confirmation, repeat the same request with confirmation. A changed
+// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+func (c *Client) PreviewMessageTestTarget(ctx context.Context, body PreviewMessageTestTargetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewMessageTestTargetRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -29590,6 +29813,18 @@ func NewListDestinationsRequest(server string, params *ListDestinationsParams) (
 
 		}
 
+		if params.IsTest != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "is_test", *params.IsTest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if params.Health != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "health", *params.Health, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
@@ -34143,6 +34378,46 @@ func NewUpdateMessageProfileRequestWithBody(server string, profileId MessageProf
 		req.Header.Set("If-Match", headerParam0)
 
 	}
+
+	return req, nil
+}
+
+// NewPreviewMessageTestTargetRequest calls the generic PreviewMessageTestTarget builder with application/json body
+func NewPreviewMessageTestTargetRequest(server string, body PreviewMessageTestTargetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPreviewMessageTestTargetRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPreviewMessageTestTargetRequestWithBody constructs an http.Request for the PreviewMessageTestTarget method, with any body, and a specified content type
+func NewPreviewMessageTestTargetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-test-targets/preview")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -38898,7 +39173,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateDestinationWithBodyWithResponse Update Destination
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38907,7 +39182,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateDestinationWithResponse Update Destination
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -39534,7 +39809,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetMeWithResponse Read own profile
 	//
-	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
+	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for Message profiles and `message_tests_ready` for Editor test sessions. Check the caller's Permissions separately. A missing readiness field means false.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -40280,6 +40555,42 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
 	UpdateMessageProfileWithResponse(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateMessageProfileResponse, error)
+
+	// PreviewMessageTestTargetWithBodyWithResponse Check the actual Destination for an Editor test session
+	//
+	// Requires destinations:test, destinations:read and templates:preview together, including
+	// token scopes. Checks the current Connection, bot, channel and applicable limits through
+	// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+	// work or change Broken. Available for isolated development checks before editor activation.
+	// Show the returned Destination name and actual address, including the linked Telegram
+	// discussion. For an ordinary Destination require explicit acknowledgement before opening
+	// the session. A marker never grants access.
+	// To check a previous confirmation, repeat the same request with confirmation. A changed
+	// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+	// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+	PreviewMessageTestTargetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PreviewMessageTestTargetResponse, error)
+
+	// PreviewMessageTestTargetWithResponse Check the actual Destination for an Editor test session
+	//
+	// Requires destinations:test, destinations:read and templates:preview together, including
+	// token scopes. Checks the current Connection, bot, channel and applicable limits through
+	// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+	// work or change Broken. Available for isolated development checks before editor activation.
+	// Show the returned Destination name and actual address, including the linked Telegram
+	// discussion. For an ordinary Destination require explicit acknowledgement before opening
+	// the session. A marker never grants access.
+	// To check a previous confirmation, repeat the same request with confirmation. A changed
+	// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+	// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+	PreviewMessageTestTargetWithResponse(ctx context.Context, body PreviewMessageTestTargetJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewMessageTestTargetResponse, error)
 
 	// GetOidcSettingsWithResponse Read OIDC settings
 	//
@@ -53289,6 +53600,124 @@ func (r UpdateMessageProfileResponse) ContentType() string {
 	return ""
 }
 
+// PreviewMessageTestTargetResponse429Headers the declared response headers of an HTTP 429 response for PreviewMessageTestTarget
+type PreviewMessageTestTargetResponse429Headers struct {
+	RetryAfter *int
+}
+
+// PreviewMessageTestTargetResponse503Headers the declared response headers of an HTTP 503 response for PreviewMessageTestTarget
+type PreviewMessageTestTargetResponse503Headers struct {
+	RetryAfter *int
+}
+
+type PreviewMessageTestTargetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageTestTarget
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Limited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PreviewMessageTestTargetResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *PreviewMessageTestTargetResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PreviewMessageTestTargetResponse) GetJSON200() *MessageTestTarget {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PreviewMessageTestTargetResponse) GetApplicationproblemJSON503() *Limited {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PreviewMessageTestTargetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PreviewMessageTestTargetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PreviewMessageTestTargetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PreviewMessageTestTargetResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetOidcSettingsResponse200Headers the declared response headers of an HTTP 200 response for GetOidcSettings
 type GetOidcSettingsResponse200Headers struct {
 	ETag *string
@@ -61496,7 +61925,7 @@ func (c *ClientWithResponses) GetDestinationWithResponse(ctx context.Context, de
 
 // UpdateDestinationWithBodyWithResponse Update Destination
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61511,7 +61940,7 @@ func (c *ClientWithResponses) UpdateDestinationWithBodyWithResponse(ctx context.
 
 // UpdateDestinationWithResponse Update Destination
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -62576,7 +63005,7 @@ func (c *ClientWithResponses) EndMaintenanceWindowWithResponse(ctx context.Conte
 
 // GetMeWithResponse Read own profile
 //
-// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
+// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for Message profiles and `message_tests_ready` for Editor test sessions. Check the caller's Permissions separately. A missing readiness field means false.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -63723,6 +64152,54 @@ func (c *ClientWithResponses) UpdateMessageProfileWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseUpdateMessageProfileResponse(rsp)
+}
+
+// PreviewMessageTestTargetWithBodyWithResponse Check the actual Destination for an Editor test session
+//
+// Requires destinations:test, destinations:read and templates:preview together, including
+// token scopes. Checks the current Connection, bot, channel and applicable limits through
+// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+// work or change Broken. Available for isolated development checks before editor activation.
+// Show the returned Destination name and actual address, including the linked Telegram
+// discussion. For an ordinary Destination require explicit acknowledgement before opening
+// the session. A marker never grants access.
+// To check a previous confirmation, repeat the same request with confirmation. A changed
+// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+func (c *ClientWithResponses) PreviewMessageTestTargetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PreviewMessageTestTargetResponse, error) {
+	rsp, err := c.PreviewMessageTestTargetWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePreviewMessageTestTargetResponse(rsp)
+}
+
+// PreviewMessageTestTargetWithResponse Check the actual Destination for an Editor test session
+//
+// Requires destinations:test, destinations:read and templates:preview together, including
+// token scopes. Checks the current Connection, bot, channel and applicable limits through
+// interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+// work or change Broken. Available for isolated development checks before editor activation.
+// Show the returned Destination name and actual address, including the linked Telegram
+// discussion. For an ordinary Destination require explicit acknowledgement before opening
+// the session. A marker never grants access.
+// To check a previous confirmation, repeat the same request with confirmation. A changed
+// binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+// target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-targets/preview (the `PreviewMessageTestTarget` operationId).
+func (c *ClientWithResponses) PreviewMessageTestTargetWithResponse(ctx context.Context, body PreviewMessageTestTargetJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewMessageTestTargetResponse, error) {
+	rsp, err := c.PreviewMessageTestTarget(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePreviewMessageTestTargetResponse(rsp)
 }
 
 // GetOidcSettingsWithResponse Read OIDC settings
@@ -76355,6 +76832,118 @@ func ParseUpdateMessageProfileResponse(rsp *http.Response) (*UpdateMessageProfil
 			headers.RetryAfter = &value
 		}
 		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePreviewMessageTestTargetResponse parses an HTTP response from a PreviewMessageTestTargetWithResponse call
+func ParsePreviewMessageTestTargetResponse(rsp *http.Response) (*PreviewMessageTestTargetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PreviewMessageTestTargetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageTestTarget
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Limited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers PreviewMessageTestTargetResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers PreviewMessageTestTargetResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil

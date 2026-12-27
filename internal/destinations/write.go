@@ -83,12 +83,16 @@ const (
 	healthBroken           = "broken"
 	pointerConnection      = "/connection_id"
 	pointerChannel         = "/channel_id"
+	pointerIsTest          = "/is_test"
 	pointerCheckNotAllowed = "/path/destination_id"
 )
 
 var (
 	// ErrNameTaken is a name another Destination that is not deleted has.
 	ErrNameTaken = errors.New("another destination has this name")
+	// ErrWebhookTestMark rejects the presence of is_test, even false, on an Outgoing webhook.
+	ErrWebhookTestMark = &FieldError{Pointer: pointerIsTest, Code: CodeUnsupported,
+		Detail: "Only messenger Destinations can be marked for editor tests."}
 	// ErrUnknownConnection is a connection_id that names no Connection of the type: missing, deleted or of the other
 	// messenger.
 	ErrUnknownConnection = errors.New("no such connection of this type")
@@ -216,6 +220,8 @@ type Input struct {
 	OwningTeamID *string
 	// ManagedBy is the mark of the tool that keeps the Destination as code (C-33.FR-11).
 	ManagedBy managedby.Input
+	// IsTest defaults to false on creation. Omission on update keeps the current mark.
+	IsTest *bool
 	// entries are the Mention entries the save writes, validated, which validate sets.
 	entries []mentions.EntryInput
 }
@@ -333,10 +339,12 @@ func planOwner(in Input, d *Destination) {
 	}
 }
 
-// planMark sets on d the mark managed_by that in asks for (C-33.FR-11): omitted keeps d's, none on a creation, and null
-// clears it.
+// planMark applies both marks independently. Older clients omit is_test.
 func planMark(in Input, d *Destination) {
 	d.ManagedBy = in.ManagedBy.Apply(d.ManagedBy)
+	if in.IsTest != nil {
+		d.IsTest = *in.IsTest
+	}
 }
 
 // lockOwner reads the owning Team that in gives d, in share mode, in the transaction of the save and before the
@@ -526,6 +534,7 @@ type view struct {
 	OwningTeam *string `json:"owning_team_id"`
 	// ManagedBy is the mark of the tool that keeps the Destination as code, null for none (C-33.FR-11).
 	ManagedBy *string `json:"managed_by"`
+	IsTest    *bool   `json:"is_test,omitempty"`
 }
 
 func viewOf(d Destination) (view, error) {
@@ -545,6 +554,7 @@ func viewOf(d Destination) (view, error) {
 	}
 	if d.Type != TypeWebhook {
 		v.Buttons = buttonsView(d.Buttons)
+		v.IsTest = &d.IsTest
 	}
 	v.MentionEntries = mentions.Inputs(d.MentionEntries)
 	if len(d.EventsConfig) > 0 {
@@ -707,6 +717,8 @@ func (s *Service) validateFields(ctx context.Context, in *Input, stored *Destina
 		return s.validateSlack(in)
 	case in.Type == TypeSlack:
 		return &FieldError{Pointer: "/type", Code: CodeInvalidFormat, Detail: "The fields of the type are missing."}
+	case in.Type == TypeWebhook && in.IsTest != nil:
+		return ErrWebhookTestMark
 	case in.Type == TypeWebhook && in.Webhook != nil:
 		if err := validateCommon(in); err != nil {
 			return err
@@ -1140,7 +1152,7 @@ func (s *Service) create(ctx context.Context, r Requester, in Input) (Destinatio
 			TeamName: text(d.MattermostTeamName), ChannelName: text(d.MattermostChannelName), Mentions: nobodyJSON(),
 			Buttons:      d.Buttons.JSON(),
 			LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-			ManagedBy: managedby.Text(d.ManagedBy), Now: now})
+			ManagedBy: managedby.Text(d.ManagedBy), IsTest: d.IsTest, Now: now})
 		if err != nil {
 			return fmt.Errorf("create the destination: %w", nameTaken(err))
 		}
@@ -1170,7 +1182,7 @@ func created(d Destination, err error) (Destination, error) {
 // C-24.FR-3); a non-nil version must be its current one (If-Match). Saving runs the Destination check as Create does,
 // limited by the Destination's Connection alone, since a check posts nothing; a passing check of a Broken Destination
 // ends its Broken state (C-13.FR-10, C-14.FR-14). An update that changes nothing writes nothing, and one that changes
-// only the mark managed_by of a Destination with a Destination check runs none (saveMark).
+// only managed_by or is_test on a messenger Destination skips the check (saveMark).
 func (s *Service) Update(ctx context.Context, r Requester, publicID string, version *int64, in Input) (Destination,
 	error) {
 	d, err := s.update(ctx, r, publicID, version, in)
@@ -1256,7 +1268,7 @@ func (s *Service) update(ctx context.Context, r Requester, publicID string, vers
 				TeamName: text(d.MattermostTeamName), ChannelName: text(d.MattermostChannelName),
 				Buttons:      d.Buttons.JSON(),
 				LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-				ManagedBy: managedby.Text(d.ManagedBy), Now: now}); err != nil {
+				ManagedBy: managedby.Text(d.ManagedBy), IsTest: nullBool(in.IsTest), Now: now}); err != nil {
 				return fmt.Errorf("update the destination %s: %w", before.PublicID, nameTaken(err))
 			}
 			d.Version++
@@ -1318,12 +1330,9 @@ func planned(before Destination, in Input) Destination {
 	return d
 }
 
-// saveMark saves the Mattermost, Telegram, Bridge or Slack Destination before when the validated input in changes its
-// mark managed_by and nothing else (C-33.FR-11), and reports saved; any other save is left to its type, unsaved. The
-// mark changes no behaviour, so the save runs no Destination check and calls no messenger — it is saved while its
-// channel is unreachable — writes nothing that a check finds, ends no Broken state, since nothing was checked, and
-// requests no re-render: in one transaction it writes the mark with a new version, under the lock of the Destination
-// at the version read, and records the change with its live hint.
+// saveMark writes a change confined to managed_by and is_test under the
+// version lock, with one Audit log entry and hint. Neither mark changes
+// delivery, so keep the last Destination check and any Broken state.
 func (s *Service) saveMark(ctx context.Context, r Requester, before Destination, in Input) (Destination, bool,
 	error) {
 	old, err := viewOf(before)
@@ -1335,7 +1344,9 @@ func (s *Service) saveMark(ctx context.Context, r Requester, before Destination,
 		return Destination{}, false, err
 	}
 	diff := audit.Diff(old, next)
-	if !managedby.Only(diff) {
+	if len(diff) == 0 || slices.ContainsFunc(diff, func(c audit.Change) bool {
+		return c.Pointer != managedby.Pointer && c.Pointer != pointerIsTest
+	}) {
 		return Destination{}, false, nil
 	}
 	d := before
@@ -1352,7 +1363,7 @@ func (s *Service) saveMark(ctx context.Context, r Requester, before Destination,
 			return ErrVersionMismatch
 		}
 		if err := q.SetDestinationMark(ctx, dbgen.SetDestinationMarkParams{OrgID: s.orgID, ID: before.ID,
-			ManagedBy: managedby.Text(d.ManagedBy), Now: s.writer.Business.Now().UTC()}); err != nil {
+			ManagedBy: managedby.Text(d.ManagedBy), IsTest: nullBool(in.IsTest), Now: s.writer.Business.Now().UTC()}); err != nil {
 			return fmt.Errorf("mark the destination %s: %w", before.PublicID, err)
 		}
 		d.Version++
@@ -1725,7 +1736,7 @@ func (s *Service) createTelegram(ctx context.Context, r Requester, in Input) (De
 			DiscussionChatID: pgtype.Int8{Int64: c.GroupID, Valid: true}, ChannelTitle: text(d.TelegramChannelTitle),
 			DiscussionGroupTitle: text(d.TelegramDiscussionGroupTitle), Mentions: nobodyJSON(),
 			Buttons: d.Buttons.JSON(), LimiterLimit: d.LimiterLimit,
-			LimiterPerSeconds: d.LimiterPerSeconds, ManagedBy: managedby.Text(d.ManagedBy), Now: now})
+			LimiterPerSeconds: d.LimiterPerSeconds, ManagedBy: managedby.Text(d.ManagedBy), IsTest: d.IsTest, Now: now})
 		if err != nil {
 			return fmt.Errorf("create the destination: %w", nameTaken(err))
 		}
@@ -1803,7 +1814,7 @@ func (s *Service) updateTelegram(ctx context.Context, r Requester, before Destin
 				DiscussionChatID: pgtype.Int8{Int64: c.GroupID, Valid: true}, ChannelTitle: text(d.TelegramChannelTitle),
 				DiscussionGroupTitle: text(d.TelegramDiscussionGroupTitle), Buttons: d.Buttons.JSON(),
 				LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-				ManagedBy: managedby.Text(d.ManagedBy), Now: s.writer.Business.Now().UTC()}); err != nil {
+				ManagedBy: managedby.Text(d.ManagedBy), IsTest: nullBool(in.IsTest), Now: s.writer.Business.Now().UTC()}); err != nil {
 				return fmt.Errorf("update the destination %s: %w", before.PublicID, nameTaken(err))
 			}
 			d.Version++
@@ -1960,7 +1971,7 @@ func (s *Service) createBridge(ctx context.Context, r Requester, in Input) (Dest
 			ChannelID: text(d.BridgeChannelID), ChannelName: text(d.BridgeChannelName), Mentions: nobodyJSON(),
 			Buttons:      d.Buttons.JSON(),
 			LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-			ManagedBy: managedby.Text(d.ManagedBy), Now: now})
+			ManagedBy: managedby.Text(d.ManagedBy), IsTest: d.IsTest, Now: now})
 		if err != nil {
 			return fmt.Errorf("create the destination: %w", nameTaken(err))
 		}
@@ -2027,7 +2038,7 @@ func (s *Service) updateBridge(ctx context.Context, r Requester, before Destinat
 				ChannelID: text(d.BridgeChannelID), ChannelName: text(d.BridgeChannelName),
 				Buttons:      d.Buttons.JSON(),
 				LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-				ManagedBy: managedby.Text(d.ManagedBy), Now: s.writer.Business.Now().UTC()}); err != nil {
+				ManagedBy: managedby.Text(d.ManagedBy), IsTest: nullBool(in.IsTest), Now: s.writer.Business.Now().UTC()}); err != nil {
 				return fmt.Errorf("update the destination %s: %w", before.PublicID, nameTaken(err))
 			}
 			d.Version++
@@ -2163,7 +2174,7 @@ func (s *Service) createSlack(ctx context.Context, r Requester, in Input) (Desti
 			ChannelID: text(d.SlackChannelID), ChannelName: text(d.SlackChannelName), Mentions: nobodyJSON(),
 			Buttons:      d.Buttons.JSON(),
 			LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-			ManagedBy: managedby.Text(d.ManagedBy), Now: now})
+			ManagedBy: managedby.Text(d.ManagedBy), IsTest: d.IsTest, Now: now})
 		if err != nil {
 			return fmt.Errorf("create the destination: %w", nameTaken(err))
 		}
@@ -2230,7 +2241,7 @@ func (s *Service) updateSlack(ctx context.Context, r Requester, before Destinati
 				ChannelID: text(d.SlackChannelID), ChannelName: text(d.SlackChannelName),
 				Buttons:      d.Buttons.JSON(),
 				LimiterLimit: d.LimiterLimit, LimiterPerSeconds: d.LimiterPerSeconds,
-				ManagedBy: managedby.Text(d.ManagedBy), Now: s.writer.Business.Now().UTC()}); err != nil {
+				ManagedBy: managedby.Text(d.ManagedBy), IsTest: nullBool(in.IsTest), Now: s.writer.Business.Now().UTC()}); err != nil {
 				return fmt.Errorf("update the destination %s: %w", before.PublicID, nameTaken(err))
 			}
 			d.Version++

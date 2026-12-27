@@ -380,8 +380,9 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
       description: The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens
-        get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and
-        the caller's Permissions for access. A missing readiness field means false.
+        get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for Message profiles and
+        `message_tests_ready` for Editor test sessions. Check the caller's Permissions separately.
+        A missing readiness field means false.
     put:
       operationId: updateMe
       tags:
@@ -6462,6 +6463,13 @@ paths:
         description: Filter by type.
         schema:
           $ref: '#/components/schemas/DestinationType'
+      - name: is_test
+        in: query
+        description: |
+          Select marked (true) or ordinary (false) messenger Destinations. Both values exclude
+          Outgoing webhooks. Omit this filter to include all types.
+        schema:
+          type: boolean
       - name: health
         in: query
         description: Filter by health.
@@ -6582,7 +6590,8 @@ paths:
         moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with
         `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not,
         but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to
-        another Connection.
+        another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination
+        skips the Destination check, preserves Broken and records the change in the Audit log.
       x-permission: destinations:write
       x-listener: app
       security:
@@ -8005,6 +8014,60 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /message-test-targets/preview:
+    post:
+      operationId: previewMessageTestTarget
+      tags:
+      - Message profiles
+      summary: Check the actual Destination for an Editor test session
+      description: |
+        Requires destinations:test, destinations:read and templates:preview together, including
+        token scopes. Checks the current Connection, bot, channel and applicable limits through
+        interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+        work or change Broken. Available for isolated development checks before editor activation.
+        Show the returned Destination name and actual address, including the linked Telegram
+        discussion. For an ordinary Destination require explicit acknowledgement before opening
+        the session. A marker never grants access.
+        To check a previous confirmation, repeat the same request with confirmation. A changed
+        binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+        target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageTestTargetInput'
+      responses:
+        '200':
+          description: The checked messenger address, capabilities and confirmation for this editor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageTestTarget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Limited'
   /message-profile-previews:
     post:
       operationId: previewMessageProfile
@@ -11647,6 +11710,10 @@ components:
           description: The built-in Integration, Link rule or Message profile cannot be changed this way.
         - code: profile_impact_required
           description: The change requires analysis and confirmation of Message profile dependencies.
+        - code: message_test_target_changed
+          description: The editor confirmation or the actual Destination binding changed. Check the target again.
+        - code: message_test_target_unavailable
+          description: Muster could not verify the bot or use the selected messenger address.
         - code: role_locked
           description: The identity provider decides the Role of this OIDC account while OIDC and `oidc.sync_role` are both
             on.
@@ -12485,6 +12552,12 @@ components:
           description: >-
             True once Message profile activation has committed for the Organization. Treat an absent
             field as false. The flag grants no permissions and discloses no upgrade counts.
+        message_tests_ready:
+          type: boolean
+          description: >-
+            True when this server and the Organization are ready for Editor test sessions.
+            Independent of the marker and permissions. A missing field or a failed check means false.
+            This can return to false during a rolling update.
         user:
           $ref: '#/components/schemas/User'
         permissions:
@@ -21300,6 +21373,11 @@ components:
           type: string
           enum:
           - mattermost
+        is_test:
+          type: boolean
+          description: >-
+            Mark this Destination for editor tests. Defaults to false on creation. Omit on
+            update to preserve the mark or set false to clear it. Reads include the current value.
         name:
           type: string
           minLength: 1
@@ -21372,6 +21450,11 @@ components:
           type: string
           enum:
           - telegram
+        is_test:
+          type: boolean
+          description: >-
+            Mark this Destination for editor tests. Defaults to false on creation. Omit on
+            update to preserve the mark or set false to clear it. Reads include the current value.
         name:
           type: string
           minLength: 1
@@ -21443,6 +21526,11 @@ components:
           type: string
           enum:
           - bridge
+        is_test:
+          type: boolean
+          description: >-
+            Mark this Destination for editor tests. Defaults to false on creation. Omit on
+            update to preserve the mark or set false to clear it. Reads include the current value.
         name:
           type: string
           minLength: 1
@@ -21520,6 +21608,11 @@ components:
           type: string
           enum:
           - slack
+        is_test:
+          type: boolean
+          description: >-
+            Mark this Destination for editor tests. Defaults to false on creation. Omit on
+            update to preserve the mark or set false to clear it. Reads include the current value.
         name:
           type: string
           minLength: 1
@@ -21839,8 +21932,10 @@ components:
           bridge: '#/components/schemas/BridgeDestination'
           slack: '#/components/schemas/SlackDestination'
     DestinationInput:
-      description: A Destination as written; `type` selects the variant and cannot change on update. Routes and Teams
-        attach it through their `destination_entries`.
+      description: >-
+        A Destination as written. The type selects the variant and cannot change on update.
+        Routes and Teams attach it through their `destination_entries`. Only messenger Destinations
+        accept `is_test`. Supplying it on an Outgoing webhook returns 422 at `/is_test`.
       oneOf:
       - $ref: '#/components/schemas/MattermostDestinationInput'
       - $ref: '#/components/schemas/TelegramDestinationInput'
@@ -23598,6 +23693,100 @@ components:
             type: string
         message_layout:
           $ref: '#/components/schemas/RouteMessageLayout'
+    MessageTestTargetInput:
+      type: object
+      additionalProperties: false
+      required: [destination_id, editor_id]
+      properties:
+        destination_id:
+          $ref: '#/components/schemas/PublicId'
+        editor_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[a-zA-Z0-9_-]+$'
+          description: A fresh client-generated ID for this editor instance. Confers no access by itself.
+        confirmation:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Optional opaque proof from a previous check of this target in this editor.
+    MessageTestTarget:
+      type: object
+      required: [destination_id, destination_name, destination_etag, connection_id, channel, chat_id,
+        is_test, confirmation_required, confirmation, capabilities]
+      properties:
+        destination_id:
+          $ref: '#/components/schemas/PublicId'
+        destination_name:
+          type: string
+        destination_etag:
+          type: string
+          description: The quoted ETag of the checked Destination.
+        connection_id:
+          $ref: '#/components/schemas/PublicId'
+        channel:
+          type: string
+          enum: [mattermost, telegram, slack, bridge]
+        team_id:
+          type: string
+          description: The Mattermost team or Slack workspace ID.
+        chat_id:
+          type: string
+          minLength: 1
+          description: The channel ID used for a Root message. A numeric chat ID for Telegram.
+        chat_name:
+          type: string
+          description: Current display name from the messenger, when available.
+        discussion_chat_id:
+          type: string
+          description: Numeric ID of the linked Telegram discussion group for replies.
+        discussion_name:
+          type: string
+          description: Current Telegram discussion group title, when available.
+        is_test:
+          type: boolean
+        confirmation_required:
+          type: boolean
+          description: True for an ordinary Destination. Show a warning and require explicit acknowledgement.
+        confirmation:
+          type: string
+          minLength: 1
+          description: >-
+            Opaque proof bound to the Organization, actor, editor, Destination and Connection revisions,
+            bot, actual address and checked capabilities. Every use requires current permissions.
+        capabilities:
+          $ref: '#/components/schemas/MessageTestCapabilities'
+    MessageTestCapabilities:
+      type: object
+      description: |
+        Eligibility at the time of the target check. Each operation checks current rights, age and
+        the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
+        discussion copy. No channel guarantees recovery of an unknown message by a local key.
+      required: [publish, reply, edit_root, edit_reply, delete_root, delete_reply]
+      properties:
+        publish:
+          type: boolean
+        reply:
+          type: boolean
+        edit_root:
+          type: boolean
+        edit_reply:
+          type: boolean
+        delete_root:
+          type: boolean
+        delete_reply:
+          type: boolean
+        edit_max_age_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.
+        delete_max_age_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Upper age bound for removal when known. Omission gives no guarantee of removal.
     MessagePreviewExample:
       type: string
       enum: [single_alert, mixed_statuses, long_content, unavailable_link]

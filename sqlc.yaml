@@ -34,6 +34,13 @@ sql:
         out: internal/messageprofiles/dbgen
   - engine: postgresql
     schema: internal/db/migrations
+    queries: internal/messagetests/query.sql
+    gen:
+      go:
+        <<: *go
+        out: internal/messagetests/dbgen
+  - engine: postgresql
+    schema: internal/db/migrations
     queries: internal/systemstatus/query.sql
     gen:
       go:

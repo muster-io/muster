@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -70,6 +71,8 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/messagetests"
+	targetdb "github.com/muster-io/muster/internal/messagetests/dbgen"
 	"github.com/muster-io/muster/internal/oidc"
 	odb "github.com/muster-io/muster/internal/oidc/dbgen"
 	"github.com/muster-io/muster/internal/organization"
@@ -144,6 +147,7 @@ var registry = []Probe{
 	{Name: "key_rotation", Run: probeKeyRotation},
 	{Name: "request_log", Run: probeRequestLog},
 	{Name: "message_preview", Run: probeMessagePreview},
+	{Name: "message_test_target", Run: probeMessageTestTarget},
 	{Name: "request_log_inbound", Run: probeRequestLogInbound},
 }
 
@@ -7500,4 +7504,146 @@ func probeMessagePreview(_ context.Context, secrets []string, log io.Writer) err
 		return err
 	}
 	return json.NewEncoder(log).Encode(safe)
+}
+
+// A single locked Destination and Connection for the four reads in
+// messagetests.Service. Use the real Keyring, signatures and client.
+type probeTargetDB struct {
+	pgx.Tx
+	dest targetdb.LockMessageTestDestinationRow
+	conn cdb.GetConnectionRow
+}
+
+func (p *probeTargetDB) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+	return p, nil
+}
+
+func (*probeTargetDB) Commit(context.Context) error   { return nil }
+func (*probeTargetDB) Rollback(context.Context) error { return nil }
+
+type probeTargetGrants struct {
+	pgx.Rows
+	permissions []string
+}
+
+func (g *probeTargetGrants) Next() bool { return len(g.permissions) > 0 }
+func (*probeTargetGrants) Close()       {}
+func (*probeTargetGrants) Err() error   { return nil }
+func (g *probeTargetGrants) Scan(out ...any) error {
+	*out[0].(*string) = g.permissions[0]
+	g.permissions = g.permissions[1:]
+	return nil
+}
+
+func (*probeTargetDB) Query(_ context.Context, query string, _ ...any) (pgx.Rows, error) {
+	if !strings.Contains(query, "ImpactPermissions") {
+		return nil, &probeIncomplete{"unexpected target permission query"}
+	}
+	return &probeTargetGrants{permissions: []string{"destinations:test", "destinations:read", "templates:preview"}}, nil
+}
+
+type probeTargetRow struct{ data any }
+
+func (r probeTargetRow) Scan(out ...any) error {
+	// sqlc declares the struct fields in scan order.
+	v := reflect.ValueOf(r.data)
+	if len(out) != v.NumField() {
+		return &probeIncomplete{"unexpected target columns"}
+	}
+	for i, p := range out {
+		reflect.ValueOf(p).Elem().Set(v.Field(i))
+	}
+	return nil
+}
+
+func (p *probeTargetDB) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
+	switch {
+	case strings.Contains(query, "LockMessageTestDestination"):
+		return probeTargetRow{p.dest}
+	case strings.Contains(query, "LockMessageTestConnection"):
+		return probeTargetRow{struct{ ID string }{p.conn.PublicID}}
+	case strings.Contains(query, "GetConnection"):
+		return probeTargetRow{p.conn}
+	default:
+		return probeTargetRow{struct{}{}}
+	}
+}
+
+// The channel echoes the submitted token in a successful name and then
+// refuses the same check with that token in an error. CheckProbe inspects
+// the serialized target together with all logs and the returned error.
+func probeMessageTestTarget(ctx context.Context, secrets []string, log io.Writer) error {
+	logger := logging.New(log, logging.LevelInfo)
+	clocks := clock.Clocks{Business: clock.NewManual(time.Unix(100, 0)), Real: clock.Real{}}
+	keys, err := keyring.Load(ctx, keyring.Env{Keys: logging.Secret(masterKey(secrets[2])), Source: keyring.SecretKeysVar}, false)
+	if err != nil {
+		return errors.Join(&probeIncomplete{"load target key"}, err)
+	}
+	state, err := keys.Establish(ctx, &probeStore{}, clocks.Business.Now())
+	if err != nil {
+		return errors.Join(&probeIncomplete{"establish target key"}, err)
+	}
+	if err := keys.Open(ctx, logger, state); err != nil {
+		return errors.Join(&probeIncomplete{"open target key"}, err)
+	}
+	ciphertext, kid, err := keys.Encrypt("connections.bot_token", []byte(secrets[0]))
+	if err != nil {
+		return errors.Join(&probeIncomplete{"store target bot"}, err)
+	}
+	policy, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		return errors.Join(&probeIncomplete{"target policy"}, err)
+	}
+	var echoes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+secrets[0] {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v4/users/me":
+			_, _ = io.WriteString(w, `{"id":"bot","is_bot":true}`)
+		case "/api/v4/channels/alerts/members/me":
+			_, _ = io.WriteString(w, `{"channel_id":"alerts"}`)
+		case "/api/v4/channels/alerts":
+			echo := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if echoes.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]string{"id": "alerts", "team_id": "team", "type": "O", "name": "ops " + echo})
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 403, "message": secrets[1] + echo})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	text := func(s string) pgtype.Text { return pgtype.Text{String: s, Valid: true} }
+	pool := &probeTargetDB{
+		conn: cdb.GetConnectionRow{ID: 1, PublicID: "CNAAAAAAAAAAA1", Type: "mattermost", Version: 1,
+			MattermostServerUrl: text(server.URL), BotTokenCiphertext: ciphertext, BotTokenKeyID: text(kid)},
+		dest: targetdb.LockMessageTestDestinationRow{ID: 1, PublicID: "DSAAAAAAAAAAA1", Type: "mattermost", Version: 1,
+			ConnectionID: pgtype.Int8{Int64: 1, Valid: true}, MattermostTeamID: text("team"), MattermostChannelID: text("alerts")},
+	}
+	svc := messagetests.Service{OrgID: 1, Pool: pool, Business: clocks.Business, Keys: keys,
+		Connections: connections.New(connections.Config{OrgID: 1, Log: logger, Keyring: keys, Clocks: clocks,
+			Network: mattermost.Network{Policy: outbound.StaticPolicy(policy), Log: logger, Real: clocks.Real}}),
+		Interactive: deliverytest.Unlimited(1, clocks),
+		Allow:       func(b connections.TestBinding) bool { return b.Address == server.URL },
+	}
+	req := messagetests.Request{Actor: audit.User(1, "SRAAAAAAAAAAA1"), SessionID: 1, EditorID: "probe", DestinationID: pool.dest.PublicID}
+	result, err := svc.Preview(ctx, req)
+	out := json.NewEncoder(log)
+	writeErr := out.Encode(result)
+	if err != nil || writeErr != nil || result.Confirmation == "" || result.ChatName != "ops [redacted]" || echoes.Load() != 1 {
+		return errors.Join(&probeIncomplete{"masked target confirmation"}, err, writeErr)
+	}
+	req.Confirmation = result.Confirmation
+	refused, err := svc.Preview(ctx, req)
+	writeErr = out.Encode(refused)
+	if !errors.Is(err, messagetests.ErrUnavailable) || writeErr != nil || refused != (messagetests.Target{}) || echoes.Load() != 2 {
+		return errors.Join(&probeIncomplete{"failed target check"}, err, writeErr)
+	}
+	return err
 }

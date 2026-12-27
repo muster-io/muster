@@ -394,6 +394,8 @@ func TestProblemCodes(t *testing.T) {
 		{typeConflict, codeAccountLinkedElsewhere}, {typeRateLimited, codeLinkCodeRequestsExceeded},
 		{typeConflict, codeGroupsNotListed}, {typeConflict, codeTeamMentionsChanged},
 		{typeConflict, codeProfileImpactRequired},
+		{typeConflict, codeTestTargetChanged},
+		{typeConflict, codeTestTargetUnavailable},
 		{typeConflict, codeWindowEnded}, {typeConflict, codeWindowActive}, {typeConflict, codeWindowPlanned},
 	} {
 		if !has(c.typ, "code", c.code) {

@@ -225,6 +225,7 @@ type Config struct {
 	Templates             Templates
 	Links                 Links
 	MessageProfiles       MessageProfiles
+	MessageTests          MessageTests
 	ProfileUpgrade        ProfileUpgrade
 	AccountLinks          AccountLinks
 	// GatewayContacts are the contacts of people at the Notification gateways (C-30.FR-3).
@@ -281,6 +282,7 @@ type Server struct {
 	templates         Templates
 	links             Links
 	messageProfiles   MessageProfiles
+	messageTests      MessageTests
 	profileUpgrade    ProfileUpgrade
 	accountLinks      AccountLinks
 	gatewayContacts   GatewayContacts
@@ -349,7 +351,7 @@ var implemented = map[string]bool{
 	"CreateDestinationTestRun": true, "GetDestinationTestRun": true, "DeleteDestinationTestRun": true,
 	"CreateDestinationTestRunStep": true, "ListDestinationChainPlayOffers": true, "CreateDestinationChainPlay": true,
 	"GetMessageProfileUpgradeStatus": true, "ListMessageProfiles": true, "GetMessageProfile": true, "PreviewMessageProfile": true,
-	"CreateMessageProfile": true, "UpdateMessageProfile": true,
+	"PreviewMessageTestTarget": true, "CreateMessageProfile": true, "UpdateMessageProfile": true,
 	"AnalyzeMessageProfileChange": true, "ApplyMessageProfileChange": true,
 	"ListMyAccountLinks": true, "ListLinkableConnections": true,
 	"DeleteMyAccountLink": true, "StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,
@@ -412,7 +414,7 @@ func New(cfg Config) (*Server, error) {
 		connections: cfg.Connections, destinations: cfg.Destinations, testRuns: cfg.DestinationTestRuns,
 		chainPlays: cfg.DestinationChainPlays,
 		webhooks:   cfg.Webhooks, deliveries: cfg.Deliveries, templates: cfg.Templates, links: cfg.Links,
-		messageProfiles: cfg.MessageProfiles, profileUpgrade: cfg.ProfileUpgrade,
+		messageProfiles: cfg.MessageProfiles, messageTests: cfg.MessageTests, profileUpgrade: cfg.ProfileUpgrade,
 		accountLinks: cfg.AccountLinks, gatewayContacts: cfg.GatewayContacts, notificationRules: cfg.NotificationRules, systemStatus: cfg.SystemStatus, requestLog: cfg.RequestLog, teams: cfg.Teams,
 		schedules: cfg.Schedules, icalFeeds: cfg.IcalFeeds, escalationChains: cfg.EscalationChains,
 		chainRuns: cfg.ChainRuns, maintenance: cfg.MaintenanceWindows, trustedProxies: cfg.TrustedProxies,

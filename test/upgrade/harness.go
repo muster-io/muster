@@ -21,12 +21,10 @@ import (
 	"github.com/muster-io/muster/test/e2e"
 )
 
-const baselineSchema = 87
-
 func schemaTip(t *testing.T) uint {
 	t.Helper()
 	tip, err := db.KnownVersion()
-	if err != nil || tip < 89 {
+	if err != nil || tip != editorSchema {
 		t.Fatalf("expected the expanded schema, got %d: %v", tip, err)
 	}
 	return tip
@@ -90,6 +88,9 @@ func (f *fixture) registrations() []string {
 // comes from the new registration, even on restart after an unclean exit.
 func (f *fixture) start(binary artifact, prior bool) (*e2e.Replica, string) {
 	f.t.Helper()
+	if err := binary.verify(f.t.Context()); err != nil {
+		f.t.Fatal(err)
+	}
 	label := "upgrade-candidate"
 	opts := e2e.ReplicaOptions{Binary: binary.path}
 	var known []string
@@ -110,7 +111,7 @@ func (f *fixture) start(binary artifact, prior bool) (*e2e.Replica, string) {
 	opts.Env = map[string]string{"MUSTER_DATABASE_URL": address.String()}
 	r := f.h.StartReplica(f.t, opts)
 	line, _ := r.WaitLogLine(f.t, "process_started")
-	if line["version"] != binary.version || line["commit"] != binary.revision {
+	if line["version"] != binary.version || line["commit"] != binary.commit {
 		f.t.Fatalf("running executable differs from %s", binary)
 	}
 	ids := slices.DeleteFunc(f.registrations(), func(id string) bool { return slices.Contains(known, id) })

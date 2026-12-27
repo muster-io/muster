@@ -243,3 +243,161 @@ func TestMarkOnlySaveFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestDestinationTestMarkOnly(t *testing.T) {
+	for _, k := range markOnlyKinds() {
+		t.Run(k.typ, func(t *testing.T) {
+			s, store, w, _, healed := newSaver(t)
+			ctx := t.Context()
+			row := k.row(store)
+			row.ManagedBy = txt("terraform")
+			w.versions[row.PublicID] = row.Version
+			in := k.input(row.Name)
+			in.IsTest = new(true)
+			save := func() []audit.Change {
+				t.Helper()
+				n := len(w.audit)
+				d, err := s.Update(ctx, saver, row.PublicID, new(row.Version), in)
+				if err != nil || d.Version != row.Version+1 || d.Health.State != healthBroken ||
+					d.Health.Since == nil || !d.Health.Since.Equal(row.BrokenSince.Time) || deref(d.Health.Reason) != row.BrokenReason.String {
+					t.Fatalf("mark on a Broken Destination: version %d, health %+v, %v", d.Version, d.Health, err)
+				}
+				if len(w.marks) != n+1 || len(w.audit) != n+1 || w.audit[n].Action != ActionUpdated ||
+					len(w.hints) != n+1 || w.hints[n].ID != row.PublicID {
+					t.Fatalf("writes %d, audit %d, hints %d after %d saves", len(w.marks), len(w.audit), len(w.hints), n+1)
+				}
+				got := w.marks[n]
+				if got.IsTest != nullBool(in.IsTest) || got.ManagedBy.String != deref(d.ManagedBy) ||
+					in.IsTest != nil && d.IsTest != *in.IsTest || in.IsTest == nil && d.IsTest != row.IsTest {
+					t.Fatalf("saved marks %+v, returned %t, %q", got, d.IsTest, deref(d.ManagedBy))
+				}
+				row.IsTest, row.ManagedBy, row.Version = d.IsTest, got.ManagedBy, d.Version
+				w.versions[row.PublicID] = row.Version
+				var diff []audit.Change
+				if err := json.Unmarshal(w.audit[n].Diff, &diff); err != nil {
+					t.Fatal(err)
+				}
+				return diff
+			}
+			diff := save()
+			if len(diff) != 1 || diff[0].Pointer != "/is_test" || diff[0].Before != false || diff[0].After != true ||
+				row.ManagedBy.String != "terraform" || !row.IsTest {
+				t.Fatalf("mark: %+v", diff)
+			}
+			in.IsTest, in.ManagedBy = nil, managedby.Set("opentofu")
+			if diff = save(); !managedby.Only(diff) || !row.IsTest {
+				t.Fatalf("older client changed the test mark: %+v", diff)
+			}
+			in.IsTest, in.ManagedBy = new(false), managedby.Clear
+			diff = save()
+			if len(diff) != 2 || diff[0].Pointer != managedby.Pointer || diff[0].After != nil ||
+				diff[1].Pointer != "/is_test" || diff[1].Before != true || diff[1].After != false ||
+				row.ManagedBy.Valid || row.IsTest {
+				t.Fatalf("clear both marks: %+v", diff)
+			}
+			in.IsTest = new(true)
+			if _, err := s.Update(ctx, saver, row.PublicID, new(row.Version-1), in); !errors.Is(err, ErrVersionMismatch) {
+				t.Fatalf("stale If-Match: %v", err)
+			}
+			w.versions[row.PublicID]++
+			if _, err := s.Update(ctx, saver, row.PublicID, new(row.Version), in); !errors.Is(err, ErrVersionMismatch) {
+				t.Fatalf("version changed before lock: %v", err)
+			}
+			if k.checks(s) != 0 || len(*healed) != 0 || configWrites(w) != 0 || len(w.updates) != 0 ||
+				len(w.tgSeen) != 0 || len(s.writer.Mentions.(*fakeMentions).writes) != 0 {
+				t.Fatal("a mark changed delivery, health or checked the channel")
+			}
+			k.channel(&in)
+			if _, err := s.Update(ctx, saver, row.PublicID, new(row.Version), in); !errors.As(err, new(*CheckFailedError)) {
+				t.Fatalf("a changed channel bypassed the check: %v", err)
+			}
+			if len(w.marks) != 3 || len(w.audit) != 3 || k.checks(s) != 1 {
+				t.Fatal("a failed save changed the marks or skipped the channel check")
+			}
+		})
+	}
+}
+
+func TestDestinationTestMarkWrites(t *testing.T) {
+	for _, k := range markOnlyKinds() {
+		t.Run(k.typ, func(t *testing.T) {
+			s, store, w, _, _ := newSaver(t)
+			ctx := t.Context()
+			row := k.row(store)
+			row.Health, row.BrokenReason, row.BrokenSince = "healthy", pgtype.Text{}, pgtype.Timestamptz{}
+			w.versions[row.PublicID] = row.Version
+			var in Input
+			var inserted func() bool
+			var updated func() pgtype.Bool
+			switch k.typ {
+			case TypeMattermost:
+				in = mattermostInput("new", "ch-alerts")
+				inserted = func() bool { return w.inserted[len(w.inserted)-1].IsTest }
+				updated = func() pgtype.Bool { return w.updated[len(w.updated)-1].IsTest }
+			case TypeTelegram:
+				in = telegramInput("new", "@muster_alerts")
+				inserted = func() bool { return w.tgIns[len(w.tgIns)-1].IsTest }
+				updated = func() pgtype.Bool { return w.tgSets[len(w.tgSets)-1].IsTest }
+			case TypeBridge:
+				in = bridgeInput("new", "ch-alerts")
+				inserted = func() bool { return w.brIns[len(w.brIns)-1].IsTest }
+				updated = func() pgtype.Bool { return w.brSets[len(w.brSets)-1].IsTest }
+			case TypeSlack:
+				in = slackInput("new", "C0FAKEALERTS")
+				inserted = func() bool { return w.slIns[len(w.slIns)-1].IsTest }
+				updated = func() pgtype.Bool { return w.slSets[len(w.slSets)-1].IsTest }
+			}
+			for _, mark := range []*bool{nil, new(true)} {
+				in.IsTest = mark
+				d, err := s.Create(ctx, saver, in)
+				if err != nil || d.IsTest != (mark != nil) || inserted() != d.IsTest {
+					t.Fatalf("create with mark %v: got %t, %v", mark, d.IsTest, err)
+				}
+			}
+			for _, mark := range []*bool{new(true), nil, new(false)} {
+				in.IsTest = mark
+				in.Name += "-edited"
+				d, err := s.Update(ctx, saver, row.PublicID, new(row.Version), in)
+				if err != nil || d.IsTest != (mark == nil || *mark) || updated() != nullBool(mark) {
+					t.Fatalf("update with mark %v: got %t, %v", mark, d.IsTest, err)
+				}
+				row.IsTest, row.Version = d.IsTest, d.Version
+				w.versions[row.PublicID] = d.Version
+			}
+		})
+	}
+}
+
+func TestDestinationTestMarkFilter(t *testing.T) {
+	s, store, _, _, _ := newSaver(t)
+	ctx := t.Context()
+	for _, mark := range []*bool{nil, new(true), new(false)} {
+		store.rows[0].IsTest = mark != nil && *mark
+		page, err := s.List(ctx, ListFilter{Type: new(TypeMattermost), IsTest: mark, Limit: 10})
+		if err != nil || len(page.Destinations) != 1 || page.Destinations[0].IsTest != store.rows[0].IsTest {
+			t.Fatalf("read mark from list: %+v, %v", page, err)
+		}
+		// The fake records the parameters. PostgreSQL applies the filter.
+		q := store.lists[len(store.lists)-1]
+		if q.IsTest.Valid != (mark != nil) || mark != nil && q.IsTest.Bool != *mark || q.Type.String != TypeMattermost {
+			t.Fatalf("filter: %+v", q)
+		}
+	}
+}
+
+func TestDestinationTestMarkWebhook(t *testing.T) {
+	s, store, w, _, _ := newSaver(t)
+	ctx := t.Context()
+	in := webhookInput("hook", "https://example.org")
+	in.IsTest = new(false)
+	if _, err := s.Create(ctx, saver, in); !errors.Is(err, ErrWebhookTestMark) {
+		t.Fatalf("create webhook with is_test=false: %v", err)
+	}
+	in.IsTest = new(true)
+	if _, err := s.Update(ctx, saver, store.rows[2].PublicID, nil, in); !errors.Is(err, ErrWebhookTestMark) {
+		t.Fatalf("update webhook with is_test=true: %v", err)
+	}
+	if len(w.hooks)+len(w.hookSets)+len(w.marks)+len(w.audit) != 0 {
+		t.Fatal("webhook test mark wrote configuration")
+	}
+}

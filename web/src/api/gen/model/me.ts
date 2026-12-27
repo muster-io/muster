@@ -9,6 +9,8 @@ import type { User } from './user';
 export interface Me {
   /** True once Message profile activation has committed for the Organization. Treat an absent field as false. The flag grants no permissions and discloses no upgrade counts. */
   message_profiles_ready?: boolean;
+  /** True when this server and the Organization are ready for Editor test sessions. Independent of the marker and permissions. A missing field or a failed check means false. This can return to false during a rolling update. */
+  message_tests_ready?: boolean;
   user: User;
   /** Effective Permissions of the caller, narrowed by the token if one is used. */
   permissions: Permission[];

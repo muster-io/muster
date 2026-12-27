@@ -7,7 +7,7 @@
 -- internal/mentions'.
 
 -- ListDestinations reads a page of the Destinations that are not deleted, in id order after a cursor, filtered by
--- type, health, the public_id of a Route that is not deleted, and the public_id of the Team that owns them or a User
+-- type, test mark, health, the public_id of a live Route, and the public_id of the Team that owns them or a User
 -- in the Team that owns them.
 -- name: ListDestinations :many
 SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d.mattermost_team_id,
@@ -20,13 +20,15 @@ SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d
        d.limiter_per_seconds, d.health, d.broken_since, d.broken_reason, d.template_error_since, d.template_error,
        d.created_at, d.version, d.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name,
        t.slug AS owning_team_slug, (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, d.buttons,
-       o.buttons AS organization_buttons, d.managed_by
+       o.buttons AS organization_buttons, d.managed_by, d.is_test
 FROM destinations d
 JOIN organizations o ON o.id = d.org_id
 LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
 LEFT JOIN teams t ON t.org_id = d.org_id AND t.id = d.owning_team_id
 WHERE d.org_id = @org_id AND d.deleted_at IS NULL
   AND (sqlc.narg('type')::text IS NULL OR d.type = sqlc.narg('type')::text)
+  AND (sqlc.narg('is_test')::boolean IS NULL
+       OR (d.type IN ('mattermost', 'telegram', 'slack', 'bridge') AND d.is_test = sqlc.narg('is_test')::boolean))
   AND (sqlc.narg('health')::text IS NULL OR d.health = sqlc.narg('health')::text)
   AND (sqlc.narg('route')::text IS NULL
        OR EXISTS (SELECT 1
@@ -63,7 +65,7 @@ SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d
        d.limiter_per_seconds, d.health, d.broken_since, d.broken_reason, d.template_error_since, d.template_error,
        d.created_at, d.version, d.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name,
        t.slug AS owning_team_slug, (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, d.buttons,
-       o.buttons AS organization_buttons, d.managed_by
+       o.buttons AS organization_buttons, d.managed_by, d.is_test
 FROM destinations d
 JOIN organizations o ON o.id = d.org_id
 LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
@@ -109,13 +111,13 @@ FROM destinations
 WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL
 FOR NO KEY UPDATE;
 
--- SetDestinationMark writes the mark of the tool that keeps a Destination as code, or none, for a save of a Mattermost,
--- Telegram, Bridge or Slack Destination that changes nothing else (C-33.FR-11), with a new version: what its last
--- Destination check found and its health stay as they are, since no check ran.
+-- A save changing only managed_by or is_test keeps the last check and health intact.
+-- Either mark can change independently or both in the same version and audit entry.
 -- name: SetDestinationMark :exec
 UPDATE destinations
-SET managed_by = sqlc.narg('managed_by')::text, updated_at = @now::timestamptz, version = version + 1
-WHERE org_id = @org_id AND id = @id AND deleted_at IS NULL;
+SET managed_by = sqlc.narg('managed_by')::text, is_test = coalesce(sqlc.narg('is_test')::boolean, is_test),
+    updated_at = @now::timestamptz, version = version + 1
+WHERE org_id = @org_id AND id = @id AND deleted_at IS NULL AND type IN ('mattermost', 'telegram', 'slack', 'bridge');
 
 -- MarkDestinationDeleted soft-deletes a Destination: it leaves every list and reads as missing, the row stays.
 -- name: MarkDestinationDeleted :exec
@@ -141,12 +143,12 @@ FOR SHARE;
 -- name: InsertMattermostDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, mattermost_team_id, mattermost_channel_id, mattermost_team_name,
-    mattermost_channel_name, mentions, limiter_limit, limiter_per_seconds, buttons, managed_by, health, created_at,
+    mattermost_channel_name, mentions, limiter_limit, limiter_per_seconds, buttons, managed_by, is_test, health, created_at,
     updated_at
 )
 VALUES (
     @org_id, @public_id, 'mattermost', @name, @connection_id, @team_id, @channel_id, @team_name, @channel_name,
-    @mentions, @limiter_limit, @limiter_per_seconds, sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text,
+    @mentions, @limiter_limit, @limiter_per_seconds, sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, @is_test,
     'healthy', @now::timestamptz, @now::timestamptz
 )
 RETURNING id;
@@ -155,7 +157,8 @@ RETURNING id;
 -- names its Destination check read; its health is left alone.
 -- name: UpdateMattermostDestination :exec
 UPDATE destinations
-SET name = @name, connection_id = @connection_id, mattermost_team_id = @team_id,
+SET name = @name, connection_id = @connection_id, is_test = coalesce(sqlc.narg('is_test')::boolean, is_test),
+    mattermost_team_id = @team_id,
     mattermost_channel_id = @channel_id, mattermost_team_name = @team_name, mattermost_channel_name = @channel_name,
     limiter_limit = @limiter_limit, limiter_per_seconds = @limiter_per_seconds,
     buttons = sqlc.narg('buttons')::jsonb, managed_by = sqlc.narg('managed_by')::text,
@@ -176,12 +179,12 @@ FOR SHARE;
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, telegram_channel_id, telegram_channel_chat_id,
     telegram_discussion_chat_id, telegram_channel_title, telegram_discussion_group_title, mentions, limiter_limit,
-    limiter_per_seconds, buttons, managed_by, health, created_at, updated_at
+    limiter_per_seconds, buttons, managed_by, is_test, health, created_at, updated_at
 )
 VALUES (
     @org_id, @public_id, 'telegram', @name, @connection_id, @channel_id, @channel_chat_id, @discussion_chat_id,
     @channel_title, @discussion_group_title, @mentions, @limiter_limit, @limiter_per_seconds,
-    sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, 'healthy', @now::timestamptz, @now::timestamptz
+    sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, @is_test, 'healthy', @now::timestamptz, @now::timestamptz
 )
 RETURNING id;
 
@@ -189,7 +192,8 @@ RETURNING id;
 -- found; its health is left alone.
 -- name: UpdateTelegramDestination :exec
 UPDATE destinations
-SET name = @name, connection_id = @connection_id, telegram_channel_id = @channel_id,
+SET name = @name, connection_id = @connection_id, is_test = coalesce(sqlc.narg('is_test')::boolean, is_test),
+    telegram_channel_id = @channel_id,
     telegram_channel_chat_id = @channel_chat_id, telegram_discussion_chat_id = @discussion_chat_id,
     telegram_channel_title = @channel_title, telegram_discussion_group_title = @discussion_group_title,
     limiter_limit = @limiter_limit, limiter_per_seconds = @limiter_per_seconds,
@@ -284,11 +288,11 @@ FOR SHARE;
 -- name: InsertBridgeDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, bridge_channel_id, bridge_channel_name, mentions, limiter_limit,
-    limiter_per_seconds, buttons, managed_by, health, created_at, updated_at
+    limiter_per_seconds, buttons, managed_by, is_test, health, created_at, updated_at
 )
 VALUES (
     @org_id, @public_id, 'bridge', @name, @connection_id, @channel_id, @channel_name, @mentions, @limiter_limit,
-    @limiter_per_seconds, sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, 'healthy', @now::timestamptz,
+    @limiter_per_seconds, sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, @is_test, 'healthy', @now::timestamptz,
     @now::timestamptz
 )
 RETURNING id;
@@ -297,7 +301,8 @@ RETURNING id;
 -- Destination check read; its health is left alone.
 -- name: UpdateBridgeDestination :exec
 UPDATE destinations
-SET name = @name, connection_id = @connection_id, bridge_channel_id = @channel_id,
+SET name = @name, connection_id = @connection_id, is_test = coalesce(sqlc.narg('is_test')::boolean, is_test),
+    bridge_channel_id = @channel_id,
     bridge_channel_name = @channel_name, limiter_limit = @limiter_limit,
     limiter_per_seconds = @limiter_per_seconds, buttons = sqlc.narg('buttons')::jsonb,
     managed_by = sqlc.narg('managed_by')::text, updated_at = @now::timestamptz, version = version + 1
@@ -316,11 +321,11 @@ FOR SHARE;
 -- name: InsertSlackDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, slack_channel_id, slack_channel_name, mentions, limiter_limit,
-    limiter_per_seconds, buttons, managed_by, health, created_at, updated_at
+    limiter_per_seconds, buttons, managed_by, is_test, health, created_at, updated_at
 )
 VALUES (
     @org_id, @public_id, 'slack', @name, @connection_id, @channel_id, @channel_name, @mentions, @limiter_limit,
-    @limiter_per_seconds, sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, 'healthy', @now::timestamptz,
+    @limiter_per_seconds, sqlc.narg('buttons')::jsonb, sqlc.narg('managed_by')::text, @is_test, 'healthy', @now::timestamptz,
     @now::timestamptz
 )
 RETURNING id;
@@ -329,7 +334,8 @@ RETURNING id;
 -- check read; its health is left alone.
 -- name: UpdateSlackDestination :exec
 UPDATE destinations
-SET name = @name, connection_id = @connection_id, slack_channel_id = @channel_id,
+SET name = @name, connection_id = @connection_id, is_test = coalesce(sqlc.narg('is_test')::boolean, is_test),
+    slack_channel_id = @channel_id,
     slack_channel_name = @channel_name, limiter_limit = @limiter_limit,
     limiter_per_seconds = @limiter_per_seconds, buttons = sqlc.narg('buttons')::jsonb,
     managed_by = sqlc.narg('managed_by')::text, updated_at = @now::timestamptz, version = version + 1

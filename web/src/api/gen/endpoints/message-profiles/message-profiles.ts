@@ -27,12 +27,15 @@ import type {
   ConflictResponse,
   CreateMessageProfileInput,
   ForbiddenResponse,
+  LimitedResponse,
   ListMessageProfilesParams,
   MessageProfile,
   MessageProfileDraft,
   MessageProfileList,
   MessageProfilePreview,
   MessageProfileUpgradeStatus,
+  MessageTestTarget,
+  MessageTestTargetInput,
   NotFoundResponse,
   NotImplementedResponse,
   PayloadTooLargeResponse,
@@ -766,6 +769,103 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
         TContext
       > => {
       return useMutation(getApplyMessageProfileChangeMutationOptions(options), queryClient);
+    }
+    export const getPreviewMessageTestTargetUrl = () => {
+
+
+
+
+  return `/api/v1/message-test-targets/preview`
+}
+
+/**
+ * Requires destinations:test, destinations:read and templates:preview together, including
+ * token scopes. Checks the current Connection, bot, channel and applicable limits through
+ * interactive reads. Does not publish, edit or remove a message, open a session, enqueue
+ * work or change Broken. Available for isolated development checks before editor activation.
+ * Show the returned Destination name and actual address, including the linked Telegram
+ * discussion. For an ordinary Destination require explicit acknowledgement before opening
+ * the session. A marker never grants access.
+ * To check a previous confirmation, repeat the same request with confirmation. A changed
+ * binding or proof returns 409 message_test_target_changed. An unreachable or unusable
+ * target returns 409 message_test_target_unavailable. An Outgoing webhook returns 422.
+ * @summary Check the actual Destination for an Editor test session
+ */
+export const previewMessageTestTarget = async (messageTestTargetInput: MessageTestTargetInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestTarget> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageTestTarget>(getPreviewMessageTestTargetUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(messageTestTargetInput)
+  }
+);}
+
+
+
+
+
+export const getPreviewMessageTestTargetMutationKey = () => ['previewMessageTestTarget'] as const;
+
+export const getPreviewMessageTestTargetMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewMessageTestTarget>>, TError,PreviewMessageTestTargetMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof previewMessageTestTarget>>, TError,PreviewMessageTestTargetMutationVariables, TContext> => {
+
+const mutationKey = getPreviewMessageTestTargetMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof previewMessageTestTarget>>, PreviewMessageTestTargetMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  previewMessageTestTarget(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PreviewMessageTestTargetMutationResult = NonNullable<Awaited<ReturnType<typeof previewMessageTestTarget>>>
+    export type PreviewMessageTestTargetMutationBody = MessageTestTargetInput
+    export type PreviewMessageTestTargetMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse
+    export type PreviewMessageTestTargetMutationVariables = {data: MessageTestTargetInput}
+
+    /**
+ * @summary Check the actual Destination for an Editor test session
+ */
+export const usePreviewMessageTestTarget = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewMessageTestTarget>>, TError,PreviewMessageTestTargetMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof previewMessageTestTarget>>,
+        TError,
+        PreviewMessageTestTargetMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPreviewMessageTestTargetMutationOptions(options), queryClient);
     }
     export const getPreviewMessageProfileUrl = () => {
 
