@@ -16,6 +16,7 @@ import { fieldErrorText, isApiError, isStale } from "../lib/api";
 import { draftResponse, ProfileOffline } from "../lib/message-profile-requests";
 import { blockName, profileProblem, profileUnsupported } from "../lib/message-profiles";
 import { statusLabel } from "./alert-group-header";
+import { MessagePreviewPayload } from "./message-preview-payload";
 import { profileText } from "./message-profile-markup";
 import { threadEventOptions } from "./message-thread-sample";
 import { PREVIEW_DELAY_MS, useDebounced } from "./template-preview";
@@ -370,6 +371,13 @@ function PreviewMessage({ result, selected, onSelect }: PreviewProps) {
             );
           })}
         </div>
+      )}
+      {result.state && result.technical && (
+        <MessagePreviewPayload
+          technical={result.technical}
+          format={result.format}
+          reply={!!result.thread_event}
+        />
       )}
       {!result.state && (
         <details className="min-w-0">

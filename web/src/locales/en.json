@@ -2787,6 +2787,25 @@
       "unavailable": "{{entry}} mentions nobody: {{reason}}"
     }
   },
+  "messagePayload": {
+    "body": "Body",
+    "copied": "JSON copied.",
+    "copy": "Copy JSON",
+    "download": "Download JSON",
+    "emptyBody": "This message has an empty body.",
+    "failed": "The browser could not copy the JSON. Download it or select the text to copy it manually.",
+    "hint": "Actions are inactive. This JSON can still contain Alert data.",
+    "indicative": "This is an example. Each bridge controls the final appearance.",
+    "invalid": "The layout is missing or incomplete. The preview uses the full body.",
+    "layout": "Layout",
+    "noBlocks": "There are no visible body blocks to include in the layout.",
+    "noInfo": "No cached Bridge capabilities are available. The preview uses the body.",
+    "payload": "Payload",
+    "reply": "Technical views of the Thread reply",
+    "root": "Technical views of the Root message",
+    "unsupported": "This bridge does not support structured blocks. It receives only the body and message details.",
+    "visual": "Bridge preview"
+  },
   "messagePreview": {
     "adjust": "Time and Alert counts",
     "assumed": "Assumed limits",

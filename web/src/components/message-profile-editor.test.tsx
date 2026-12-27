@@ -1915,6 +1915,44 @@ test("loss of Alert access removes real data and an actor switch clears the past
   expect(writes()).toEqual([]);
 });
 
+test.each(["user", "permission", "invalid input"])(
+  "the current export disappears on a change of %s",
+  async (change) => {
+    const result = profilePreview();
+    result.state = {
+      status: "firing",
+      language: "en",
+      started_at: "2026-10-12T09:00:00Z",
+      firing_count: 1,
+      resolved_count: 0,
+    };
+    result.technical = { assumed_limits: false, payload: { message: "Private example" } };
+    const { client } = await show({
+      permissions: testers,
+      respond: (path) =>
+        path === preview && JSON.stringify(latest()).includes("single_alert")
+          ? reply(200, result)
+          : undefined,
+    });
+    await previewSource().selectOptions("single_alert");
+    await page.getByTestId("show-payload").click();
+    await expect.element(page.getByTestId("technical-text")).toMatchTextContent("Private example");
+    const download = page.getByTestId("download-payload");
+    await expect.element(download).toBeEnabled();
+    const previous = download.element();
+    const url = vi.spyOn(URL, "createObjectURL");
+    if (change === "user") seedSession(client, SERGEY, "admin", testers);
+    else if (change === "permission") seedSession(client, PETR, "admin", editors);
+    else await previewSource().selectOptions("alertmanager");
+    await expect.element(download).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("copy-payload")).not.toBeInTheDocument();
+    await expect.element(page.getByText(/Private example/)).not.toBeInTheDocument();
+    previous.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(url).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+  },
+);
+
 test("a Destination preview requires all reads, an explicit Route and no send permission", async () => {
   const permissions: Permission[] = [...readers, "destinations:read", "templates:preview"];
   const { client } = await show({
