@@ -8068,6 +8068,210 @@ paths:
           $ref: '#/components/responses/NotImplemented'
         '503':
           $ref: '#/components/responses/Limited'
+  /message-test-sessions:
+    post:
+      operationId: createMessageTestSession
+      tags:
+      - Message profiles
+      summary: Open an Editor test session without publishing
+      description: |
+        Requires destinations:test, destinations:read, templates:preview and all applicable read
+        permissions of previewMessageProfile together, including token scopes. Supply the proof
+        from previewMessageTestTarget for this editor. An ordinary Destination also requires
+        acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+        source. No draft content is saved. Opening does not edit, publish or change Broken.
+        Before activation only isolated development with the local fakes can exercise this path.
+        Field errors in the supplied draft use JSON pointers under /draft.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageTestSessionInput'
+      responses:
+        '201':
+          description: A new session for this actor, editor and checked messenger address.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageTestSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Limited'
+  /message-test-sessions/{session_id}:
+    get:
+      operationId: getMessageTestSession
+      tags:
+      - Message profiles
+      summary: Read the active editor's target and current slot
+      description: |
+        Repeat the source and target access checks of createMessageTestSession, including the
+        actual binding and current token scopes. A foreign, missing or expired session returns 404.
+        Reading or restoring a session never renews it or triggers a messenger write.
+        A stale source revision returns 412 even when the messenger target is unchanged.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MessageTestSessionId'
+      - $ref: '#/components/parameters/MessageTestEditor'
+      responses:
+        '200':
+          description: The current session without draft or Alert content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageTestSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Limited'
+  /message-test-sessions/{session_id}/operations:
+    post:
+      operationId: createMessageTestOperation
+      tags:
+      - Message profiles
+      summary: Send or update a test Root message
+      description: |
+        Requires the active owner, editor, target and all rights to the supplied draft and
+        source as in createMessageTestSession. The server chooses the address. It rechecks
+        permissions, binding, slot, expiry and operation support after limiter waits.
+        A key is unique in this session. An identical request returns the recorded state.
+        A changed input under that key, a busy or stale slot or an invalid replacement
+        returns 409. Accepted work may be started once by an authorized request. A started
+        or unknown send is never issued again. Use a separate, explicitly confirmed
+        replacement for an eligible failed or unknown operation. Cancel by making no request.
+        Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+        Field errors in the supplied draft use JSON pointers under /draft.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MessageTestSessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageTestOperationInput'
+      responses:
+        '200':
+          description: The operation and its current state, including a failed or unknown outcome.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageTestOperation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Limited'
+  /message-test-sessions/{session_id}/operations/{operation_id}:
+    get:
+      operationId: getMessageTestOperation
+      tags:
+      - Message profiles
+      summary: Read the recorded outcome of one editor operation
+      description: |
+        Check the active session, owner, editor, actual target and source permissions again.
+        An unknown operation ID, a different owner or an expired session returns 404.
+        An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+        A stale source revision returns 412 even when the messenger target is unchanged.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MessageTestSessionId'
+      - $ref: '#/components/parameters/MessageTestOperationId'
+      - $ref: '#/components/parameters/MessageTestEditor'
+      responses:
+        '200':
+          description: The persisted operation in this session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageTestOperation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Limited'
   /message-profile-previews:
     post:
       operationId: previewMessageProfile
@@ -10958,6 +11162,27 @@ components:
       description: Destination `public_id`.
       schema:
         $ref: '#/components/schemas/PublicId'
+    MessageTestSessionId:
+      name: session_id
+      in: path
+      required: true
+      description: The MS public ID of an active Editor test session.
+      schema:
+        $ref: '#/components/schemas/PublicId'
+    MessageTestOperationId:
+      name: operation_id
+      in: path
+      required: true
+      description: The MT public ID assigned to the operation in this session.
+      schema:
+        $ref: '#/components/schemas/PublicId'
+    MessageTestEditor:
+      name: editor_id
+      in: query
+      required: true
+      description: The ID of the editor that opened this session.
+      schema:
+        $ref: '#/components/schemas/MessageTestEditorId'
     DestinationTestRunId:
       name: run_id
       in: path
@@ -11714,6 +11939,12 @@ components:
           description: The editor confirmation or the actual Destination binding changed. Check the target again.
         - code: message_test_target_unavailable
           description: Muster could not verify the bot or use the selected messenger address.
+        - code: message_test_key_conflict
+          description: This operation key was already used with different input in the session.
+        - code: message_test_slot_conflict
+          description: The slot changed, is busy or cannot accept the requested intent. Read the session again.
+        - code: message_test_confirmation_required
+          description: Confirm the ordinary Destination or the specific replacement and its duplicate risk.
         - code: role_locked
           description: The identity provider decides the Role of this OIDC account while OIDC and `oidc.sync_role` are both
             on.
@@ -23693,6 +23924,167 @@ components:
             type: string
         message_layout:
           $ref: '#/components/schemas/RouteMessageLayout'
+    MessageTestEditorId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[a-zA-Z0-9_-]+$'
+      description: The editor instance from previewMessageTestTarget. Confers no permissions.
+    MessageTestSessionInput:
+      type: object
+      additionalProperties: false
+      required: [editor_id, destination_id, confirmation, draft]
+      properties:
+        editor_id:
+          $ref: '#/components/schemas/MessageTestEditorId'
+        destination_id:
+          $ref: '#/components/schemas/PublicId'
+        confirmation:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: The current proof from previewMessageTestTarget for this actor and editor.
+        acknowledge_ordinary:
+          type: boolean
+          description: Set true only after accepting the warning for this ordinary Destination.
+        draft:
+          $ref: '#/components/schemas/MessageProfileDraft'
+          description: Check access to this draft and its source. A later operation can supply an edited draft.
+    MessageTestSession:
+      type: object
+      required: [id, target, created_at, last_activity_at, expires_at, remaining_seconds, known_message_count,
+        root_generation, root_revision]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        target:
+          $ref: '#/components/schemas/MessageTestTarget'
+        created_at:
+          type: string
+          format: date-time
+        last_activity_at:
+          type: string
+          format: date-time
+          description: Opening or the most recent newly confirmed success, on the business clock.
+        expires_at:
+          type: string
+          format: date-time
+          description: Inaccessible at or after this instant, four idle hours after last_activity_at.
+        remaining_seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        known_message_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Current and earlier confirmed test messages still known to this session.
+        root_generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Zero initially. Publishing a new Root message advances the generation.
+        root_revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The current Root message slot revision. Zero before its first successful publication.
+        last_operation:
+          $ref: '#/components/schemas/MessageTestOperation'
+          description: The most recently accepted operation, if any.
+    MessageTestIntent:
+      type: string
+      enum: [create, update, replace]
+      description: Create an empty slot, edit a known message or explicitly confirm a new publication.
+    MessageTestSlot:
+      type: string
+      enum: [root]
+      description: The Root message of this session.
+    MessageTestOperationInput:
+      type: object
+      additionalProperties: false
+      required: [editor_id, operation_key, slot, intent, root_generation, slot_revision, draft]
+      properties:
+        editor_id:
+          $ref: '#/components/schemas/MessageTestEditorId'
+        operation_key:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[a-zA-Z0-9_-]+$'
+          description: A fresh client-generated key per operation. Reuse only to repeat the same request.
+        slot:
+          $ref: '#/components/schemas/MessageTestSlot'
+        intent:
+          $ref: '#/components/schemas/MessageTestIntent'
+        root_generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The expected generation from getMessageTestSession. Supply zero for the first publication.
+        slot_revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The expected root_revision for the root slot. Supply zero for an empty slot.
+        replaces_operation_id:
+          $ref: '#/components/schemas/PublicId'
+          description: Required only for replace. The failed or unknown MT operation for this exact slot and draft.
+        acknowledge_duplicate:
+          type: boolean
+          description: Required true for replace after accepting the risk that an earlier message may remain.
+        draft:
+          $ref: '#/components/schemas/MessageProfileDraft'
+          description: The draft and source to render now. The channel and any explicit Destination must match this session.
+    MessageTestOperation:
+      type: object
+      required: [id, session_id, slot, intent, root_generation, slot_revision, state, accepted_at,
+        replacement_available, duplicate_risk]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        session_id:
+          $ref: '#/components/schemas/PublicId'
+        slot:
+          $ref: '#/components/schemas/MessageTestSlot'
+        intent:
+          $ref: '#/components/schemas/MessageTestIntent'
+        root_generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Generation committed on success or the expected generation otherwise.
+        slot_revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Revision committed on success or the expected slot revision otherwise.
+        state:
+          type: string
+          enum: [accepted, started, succeeded, failed, unknown]
+          description: |
+            Accepted precedes any call. Started has a single owner and cannot be taken over.
+            Only succeeded changes the slot and activity. Unknown can conceal a successful send.
+        accepted_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+          description: A stable reason for a failure or uncertain result. Contains no provider response text.
+          enum: [unsupported, edit_window_closed, gone, target_changed, access_denied, unavailable, rate_limited,
+            refused, outcome_unknown]
+        replacement_available:
+          type: boolean
+          description: The server can offer Send new or Cancel for this result. Recheck the current slot before replacing.
+        duplicate_risk:
+          type: boolean
+          description: A message may already exist, possibly without a known address for later cleanup.
     MessageTestTargetInput:
       type: object
       additionalProperties: false
