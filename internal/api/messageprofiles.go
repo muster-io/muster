@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/buildinfo"
+	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/messageprofiles"
@@ -359,24 +360,9 @@ type renderedDraft struct {
 	access   messageprofiles.DraftAccess
 }
 
-// renderDraft shares the reference checks, samples, layer resolution and
-// renderer. Only a test binds the preview to a specific posting address.
-func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string) (*renderedDraft, error) {
-	if err := s.requireProfiles(ctx); err != nil {
-		return nil, err
-	}
-	if b == nil {
-		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
-	}
-	id, err := identity(ctx)
-	if err != nil {
-		return nil, err
-	}
-	send := sendTo != ""
-	simulation, err := previewSimulation(b)
-	if err != nil {
-		return nil, err
-	}
+// draftInputs is also the early permission check before looking up the
+// actual messenger target of an editor request.
+func draftInputs(id *auth.Identity, b *gen.MessageProfileDraft, send bool) (messageprofiles.DraftAccess, messageprofiles.Draft, error) {
 	groupID := b.AlertGroupId
 	if b.Source != nil {
 		groupID = b.Source.AlertGroupId
@@ -408,8 +394,41 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 		access.Required = append(access.Required, string(check.permission))
 		if !id.Can(auth.Permission(check.permission)) {
-			return nil, forbidden(check.permission)
+			return access, supplied, forbidden(check.permission)
 		}
+	}
+	return access, supplied, nil
+}
+
+// renderDraft shares the reference checks, samples, layer resolution and
+// renderer. Only a test binds the preview to a specific posting address.
+func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string) (*renderedDraft, error) {
+	return s.renderProfileDraft(ctx, b, sendTo, false, nil)
+}
+
+func (s *Server) renderProfileDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string, editor bool, info json.RawMessage) (*renderedDraft, error) {
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
+	}
+	if b == nil {
+		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
+	}
+	id, err := identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	send := sendTo != ""
+	simulation, err := previewSimulation(b)
+	if err != nil {
+		return nil, err
+	}
+	access, supplied, err := draftInputs(id, b, send)
+	if err != nil {
+		return nil, err
+	}
+	groupID := b.AlertGroupId
+	if b.Source != nil {
+		groupID = b.Source.AlertGroupId
 	}
 	if send {
 		if b.Event != nil || b.TimelineEntryId != nil || b.Republication != nil {
@@ -481,9 +500,16 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		target.buttons = organization.Buttons
 	}
 	if destination != "" || simulation == nil {
-		target, err = s.previewTarget(ctx, destination, b.Channel == "bridge")
+		target, err = s.previewTarget(ctx, destination, !editor && b.Channel == "bridge")
 		if err != nil {
 			return nil, err
+		}
+	}
+	if editor {
+		target.info = info
+		if simulation != nil {
+			// Editing the root never addresses the selected simulated reply.
+			simulation.Event = ""
 		}
 	}
 	// The channel can change without a Route edit. Bind the browser's choice
@@ -502,7 +528,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		BridgeLimit: bridge.PreviewBodyLimit(target.info), Simulation: simulation,
 		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(groupID),
 			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
-		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(destination), Test: send, Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
+		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(destination), Test: send && !editor, Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
 	}
 	d := target.destination
 	originalInfo := target.info
@@ -522,7 +548,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		access.DestinationID, access.DestinationVersion = d.ID, d.Version
 	}
 	switch {
-	case simulation != nil:
+	case simulation != nil && !editor:
 		switch b.Channel {
 		case gen.MessageProfileDraftChannelMattermost:
 			input.NativePayload = mattermost.SimulationPayload(buildinfo.Version, s.publicURL, deref(d.MattermostChannelID))
@@ -544,6 +570,13 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		input.NativePayload = bridge.ProfilePayload(target.info, *d.BridgeChannelID, send)
 	case b.Channel == "slack":
 		input.NativePayload = slack.ProfilePayload(buildinfo.Version, deref(d.SlackChannelID), send)
+	}
+	if editor && input.NativePayload != nil {
+		measure := input.NativePayload
+		input.NativePayload = func(p messages.ProfilePreview) messages.ProfilePayload {
+			p.Message = delivery.EditorMessage(p.Message)
+			return measure(p)
+		}
 	}
 	preview, err := s.templates.PreviewProfile(ctx, input)
 	if simulation != nil && errors.Is(err, messages.ErrDetailsRemoved) {
@@ -570,7 +603,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 	}
 
-	if simulation != nil {
+	if simulation != nil && !editor {
 		if b.ProfileId != nil {
 			current, err := s.messageProfiles.Get(ctx, *b.ProfileId)
 			if err != nil {
@@ -1098,7 +1131,12 @@ func simulationPayload(result *messages.ProfilePreview, in messages.ProfileReque
 // After a strict decoding error only, revisit the bounded body retained
 // by the OpenAPI validator. Use the same time decoder as the generated
 // request and report the field without echoing the supplied value.
-func previewTimeError(r *http.Request) string {
+func previewTimeError(r *http.Request, operation string) string {
+	switch operation {
+	case "previewMessageProfile", "createMessageTestSession", "createMessageTestOperation":
+	default:
+		return ""
+	}
 	if r.GetBody == nil {
 		return ""
 	}
@@ -1107,7 +1145,7 @@ func previewTimeError(r *http.Request) string {
 		return ""
 	}
 	defer func() { _ = body.Close() }()
-	var fields struct {
+	type draftTimes struct {
 		Source struct {
 			Alertmanager struct {
 				Alerts []struct {
@@ -1120,7 +1158,16 @@ func previewTimeError(r *http.Request) string {
 			ResolvedAt json.RawMessage `json:"resolved_at"`
 		} `json:"simulation"`
 	}
-	if json.NewDecoder(body).Decode(&fields) != nil {
+	var fields draftTimes
+	prefix := ""
+	var target any = &fields
+	if operation != "previewMessageProfile" {
+		target = &struct {
+			Draft *draftTimes `json:"draft"`
+		}{Draft: &fields}
+		prefix = "/draft"
+	}
+	if json.NewDecoder(body).Decode(target) != nil {
 		return ""
 	}
 	invalid := func(raw json.RawMessage) bool {
@@ -1128,14 +1175,14 @@ func previewTimeError(r *http.Request) string {
 	}
 	for i, a := range fields.Source.Alertmanager.Alerts {
 		if invalid(a.StartsAt) {
-			return fmt.Sprintf("/source/alertmanager/alerts/%d/startsAt", i)
+			return prefix + fmt.Sprintf("/source/alertmanager/alerts/%d/startsAt", i)
 		}
 	}
 	if invalid(fields.Simulation.StartedAt) {
-		return "/simulation/started_at"
+		return prefix + "/simulation/started_at"
 	}
 	if invalid(fields.Simulation.ResolvedAt) {
-		return "/simulation/resolved_at"
+		return prefix + "/simulation/resolved_at"
 	}
 	return ""
 }

@@ -148,6 +148,7 @@ var registry = []Probe{
 	{Name: "request_log", Run: probeRequestLog},
 	{Name: "message_preview", Run: probeMessagePreview},
 	{Name: "message_test_target", Run: probeMessageTestTarget},
+	{Name: "message_test_editor", Run: probeMessageTestEditor},
 	{Name: "request_log_inbound", Run: probeRequestLogInbound},
 }
 
@@ -7646,4 +7647,138 @@ func probeMessageTestTarget(ctx context.Context, secrets []string, log io.Writer
 		return errors.Join(&probeIncomplete{"failed target check"}, err, writeErr)
 	}
 	return err
+}
+
+// Exercise the same interactive operations on all four clients. Provider
+// responses echo the synthetic credential, draft and operation key in a
+// successful response and in a refusal, including in a response header.
+func probeMessageTestEditor(ctx context.Context, secrets []string, log io.Writer) error {
+	policy, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		return errors.Join(&probeIncomplete{"editor policy"}, err)
+	}
+	var requests atomic.Int32
+	var refused atomic.Bool
+	const postID = "abcdefghijklmnopqrstuvwxyz"
+	echo := strings.Join(secrets, ":")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		read := r.Method == http.MethodGet && r.URL.Path == "/api/v4/posts/"+postID
+		if !read && !bytes.Contains(body, []byte(strings.TrimSuffix(secrets[1], secretSuffix))) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Echo", echo)
+		if refused.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": echo, "message": echo,
+				"description": echo, "error_code": 403, "detail": echo})
+			return
+		}
+		answer := map[string]any{"echo": echo}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v4/posts"):
+			answer["id"], answer["user_id"], answer["channel_id"] = postID, "bot", "ops"
+			answer["message"] = echo
+		case strings.HasPrefix(r.URL.Path, "/bot"):
+			answer["ok"], answer["result"] = true, map[string]any{"message_id": 42, "chat": map[string]int{"id": -1001}}
+		case strings.HasPrefix(r.URL.Path, "/chat."):
+			answer["ok"], answer["channel"], answer["ts"] = true, "C0FAKEALERTS", "1.000001"
+		case strings.HasPrefix(r.URL.Path, "/v1/messages"):
+			answer["truncated"] = false
+			if r.Method == http.MethodPost {
+				if r.Header.Get("Idempotency-Key") != secrets[2] {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				answer["message_id"], answer["replayed"] = "root", false
+				w.WriteHeader(http.StatusCreated)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer server.Close()
+
+	records := &gatewayRecords{}
+	n := mattermost.Network{Policy: outbound.StaticPolicy(policy), Log: logging.New(log, logging.LevelInfo),
+		Real: clock.Real{}, Recorder: records}
+	owner := outbound.Owner{Connection: 1}
+	token := logging.Secret(secrets[0])
+	mm, err := mattermost.NewClient(n, mattermost.Settings{ServerURL: server.URL, Token: token, Owner: owner})
+	if err != nil {
+		return errors.Join(&probeIncomplete{"editor Mattermost client"}, err)
+	}
+	tg, err := telegram.NewClient(telegram.Network(n), telegram.Settings{BaseURL: server.URL, Token: token, Owner: owner})
+	if err != nil {
+		return errors.Join(&probeIncomplete{"editor Telegram client"}, err)
+	}
+	sl, err := slack.NewClient(slack.Network(n), slack.Settings{BotToken: token, Owner: owner,
+		Route: func(logging.Secret) string { return server.URL }})
+	if err != nil {
+		return errors.Join(&probeIncomplete{"editor Slack client"}, err)
+	}
+	br, err := bridge.NewClient(bridge.Network(n), bridge.Settings{BaseURL: server.URL, Token: token, Owner: owner})
+	if err != nil {
+		return errors.Join(&probeIncomplete{"editor Bridge client"}, err)
+	}
+	path := new(delivery.Interactive)
+	in := delivery.EditorRoot{Key: secrets[2], BotID: "bot", Version: "1", PublicURL: "https://muster.example",
+		Message: messages.Message{Kind: messages.KindRoot, Language: "en", Colour: messages.ColourFiring,
+			Blocks: []messages.ProfileBlock{{Kind: "heading", Header: &messages.HeaderBlock{
+				Text: secrets[1], ShowTitle: true, URL: "https://muster.example/", Status: "firing", Color: "#ff0000", Emoji: "🔴"}}}}}
+	for _, channel := range []struct {
+		editor   delivery.Editor
+		chat, id string
+	}{
+		{mm, "ops", postID}, {telegram.Editor{Client: tg}, "-1001", "42"},
+		{sl, "C0FAKEALERTS", "1.000001"}, {bridge.Editor{Client: br}, "ops", "root"},
+	} {
+		in.ChatID = channel.chat
+		for _, fail := range []bool{false, true} {
+			refused.Store(fail)
+			for _, op := range []delivery.Op{delivery.PublishEditorRootOp(channel.editor, in),
+				delivery.UpdateEditorRootOp(channel.editor, channel.id, in)} {
+				result, callErr := path.Do(ctx, delivery.Subject{NoLimiter: true}, op)
+				// Inspect the whole result, including unexpected fields. PublishedProfile
+				// contains a callback, so Outcome has no general JSON encoding.
+				if _, err := fmt.Fprintf(log, "%+v\n", result); err != nil {
+					return errors.Join(&probeIncomplete{"write editor outcome"}, err)
+				}
+				want := delivery.Outcome{Kind: result.Kind, Status: result.Status}
+				if !fail {
+					want.MessageID = channel.id
+				}
+				if callErr != nil || (result.Kind == delivery.OutcomeOK) == fail || !reflect.DeepEqual(result, want) {
+					return errors.Join(&probeIncomplete{"editor operation on " + channel.chat}, callErr, errors.New(string(result.Error)))
+				}
+			}
+		}
+	}
+	for _, fail := range []bool{false, true} {
+		refused.Store(fail)
+		check := delivery.ReadOp(func(ctx context.Context, c delivery.Call) delivery.Outcome {
+			return mm.CheckEditorRoot(ctx, c.Class, postID, "ops", "bot")
+		})
+		result, callErr := path.Do(ctx, delivery.Subject{NoLimiter: true}, check)
+		if _, err := fmt.Fprintf(log, "%+v\n", result); err != nil {
+			return errors.Join(&probeIncomplete{"write editor post check"}, err)
+		}
+		want := delivery.Outcome{Kind: result.Kind, Status: result.Status}
+		if callErr != nil || (result.Kind == delivery.OutcomeOK) == fail || !reflect.DeepEqual(result, want) {
+			return errors.Join(&probeIncomplete{"editor post check"}, callErr, errors.New(string(result.Error)))
+		}
+	}
+	texts := records.texts()
+	if requests.Load() != 18 || len(texts) != 18 {
+		return &probeIncomplete{"editor HTTP requests and records"}
+	}
+	for _, record := range texts {
+		_, _ = io.WriteString(log, record)
+	}
+	return nil
 }

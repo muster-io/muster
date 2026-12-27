@@ -16,3 +16,10 @@ func interactiveDirect(ctx context.Context, d DirectMessenger, msg Message) erro
 	send := d.SendDirect // want: 3
 	return send(ctx, msg)
 }
+
+func testRoot(ctx context.Context, e Editor, c editorClient, msg Message) error {
+	if err := e.PublishEditorRoot(ctx, msg); err != nil {
+		return err
+	}
+	return c.UpdateEditorRoot(ctx, "1", msg)
+}

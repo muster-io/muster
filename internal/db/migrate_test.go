@@ -2769,18 +2769,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (96)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (97)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":96`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":97`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":96`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":97`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2796,10 +2796,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (96)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (97)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":96`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":97`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -8431,6 +8431,59 @@ func TestIntegrationTestDestinationsMigration(t *testing.T) {
 			})
 			if err != nil || ok != (offset == 0) {
 				t.Fatalf("initial editor drain at offset %s: eligible %t, %v", offset, ok, err)
+			}
+		}
+	})
+}
+
+// The application can keep writing the 0096 marker throughout this
+// expansion. Reversing 0097 discards bindings, never the marked target.
+func TestIntegrationMessageTestSessionsMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 97))
+		e.exec(t, `INSERT INTO connections (org_id,public_id,type,name,mattermost_server_url,
+			bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+			SELECT id,'CNAAAAAAAAAAA1','mattermost','bot','https://mm.example.org',
+				'x','k1',created_at,1000,1,created_at,created_at FROM organizations;
+			INSERT INTO destinations (org_id,public_id,type,name,connection_id,mattermost_team_id,
+				mattermost_channel_id,mentions,limiter_limit,limiter_per_seconds,health,is_test,created_at,updated_at)
+			SELECT org_id,'DSAAAAAAAAAAA1','mattermost','ops',id,'team','ch','{}',1000,1,'healthy',true,created_at,created_at
+			FROM connections;
+			UPDATE message_profile_upgrade SET phase='active'`)
+		check := func(version, tables int) {
+			t.Helper()
+			if e.count(t, "SELECT version FROM schema_migrations WHERE NOT dirty") != version ||
+				e.count(t, `SELECT count(*) FROM pg_class WHERE relkind='r' AND relname IN
+					('message_test_sessions','message_test_posts','message_test_operations')`) != tables ||
+				e.count(t, `SELECT count(*) FROM message_profile_upgrade u JOIN destinations d ON d.org_id=u.org_id
+					WHERE d.is_test AND u.phase='active' AND NOT u.editor_ready AND u.editor_since='-infinity'`) != 1 {
+				t.Fatalf("expected schema %d, %d editor tables, a retained marker and a closed editor gate", version, tables)
+			}
+		}
+		for pass := range 2 {
+			check(96, 0)
+			e.step(t, 1)
+			check(97, 3)
+			if e.count(t, `SELECT (SELECT count(*) FROM message_test_sessions)
+				+ (SELECT count(*) FROM message_test_posts) + (SELECT count(*) FROM message_test_operations)`) != 0 {
+				t.Fatal("expansion created editor work")
+			}
+			e.exec(t, `UPDATE destinations SET version=version+1 WHERE is_test;
+				INSERT INTO message_test_sessions(org_id,public_id,actor_kind,actor_id,editor_id,
+					destination_id,destination_public_id,destination_version,connection_id,connection_version,
+					channel,team_id,chat_id,discussion_chat_id,binding_key_id,binding_digest,source_access,created_at,last_activity_at)
+				SELECT d.org_id,'MSAAAAAAAAAAA1','user',1,'editor',d.id,d.public_id,d.version,c.id,c.version,
+					d.type,d.mattermost_team_id,d.mattermost_channel_id,'','key',sha256('binding'),'{}',d.created_at,d.created_at
+				FROM destinations d JOIN connections c ON d.connection_id=c.id AND d.org_id=c.org_id;
+				INSERT INTO message_test_operations(org_id,session_id,public_id,operation_key,request_digest,content_digest,
+					source_access,intent,slot,root_generation,slot_revision,accepted_at,audit_context)
+				SELECT org_id,id,'MTAAAAAAAAAAA1','first',sha256('request'),sha256('draft'),'{}','create','root',0,0,created_at,'{}'
+				FROM message_test_sessions`)
+			if e.count(t, "SELECT count(*) FROM message_test_operations WHERE state='accepted' AND started_at IS NULL") != 1 {
+				t.Fatal("the expanded schema lost an accepted operation")
+			}
+			if pass == 0 {
+				e.step(t, -1)
 			}
 		}
 	})

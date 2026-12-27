@@ -118,6 +118,8 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 | `KR` | Link rule | `link_rules` |
 | `MB` | Message block | `message_profiles.document` |
 | `MP` | Message profile | `message_profiles` |
+| `MS` | Editor test session | `message_test_sessions` |
+| `MT` | Editor test operation | `message_test_operations` |
 | `MW` | Maintenance window (from S-190) | `maintenance_windows` |
 | `NE` | Note (also the id of its Timeline entry) | `notes` |
 | `NK` | Integration token | `integration_tokens` |
@@ -406,7 +408,62 @@ or current rights. Never infer a message ID after an uncertain result.
 
 `GET /me` and `PUT /me` expose `message_tests_ready` separately from `message_profiles_ready`.
 Keep session actions disabled when the field is absent or false, or the server returns 501.
-The isolated development environment can check a target before activation without enabling sessions.
+Before activation the isolated development environment can exercise session operations against its
+local fakes. An ordinary installation returns 501.
+
+### Editor test sessions
+
+Open a session with `POST /message-test-sessions`. Pass `editor_id`, `destination_id` and the current
+`confirmation` from the target check, with the draft in `draft`. For an ordinary Destination also pass
+`acknowledge_ordinary: true` after the warning. Opening verifies access to the sample and the target
+and sends nothing. It returns an `MS` ID. Keep it with this tab's editor ID outside the saved draft.
+A second editor opens its own session. A restored tab must verify the reference and offer Continue
+or Start new before enabling actions.
+
+Read `GET /message-test-sessions/{session_id}?editor_id=…` for the checked target, known message count,
+time remaining and current Root message generation and revision. Every use checks the Organization,
+actor, editor, current credential, applicable source permissions and the real messenger binding. A
+foreign, missing or expired session returns 404. A target change requires a new check and session.
+At four hours of inactivity on the business clock the session is inaccessible, even before pruning.
+Only a new confirmed success renews it. No expiry action removes messages from a messenger.
+Both session and operation reads can return 412 when a source revision is stale, even if the
+target is unchanged. Refresh the source and check the draft again. Field errors inside either
+POST's draft use pointers rooted at `/draft`, such as `/draft/destination_id`.
+
+Send `POST /message-test-sessions/{session_id}/operations` with `editor_id`, a new `operation_key`,
+`slot: root`, `intent: create` and the draft to render. Explicitly set `root_generation` and
+`slot_revision` to zero on first publication. To edit, use `intent: update`, a new key, the current
+`root_generation` and the session's `root_revision` as `slot_revision`. The draft may change. The
+channel and any Destination in the draft must agree with the session. A selected simulated reply
+does not change the root slot. The server owns all messenger addresses and supplies any required
+Bridge creation key. Never send an external message ID or an Idempotency-Key header to this API.
+
+The response includes the `MT` operation ID. Use
+`GET /message-test-sessions/{session_id}/operations/{operation_id}?editor_id=…` to check progress.
+An HTTP 200 can carry any of the following states.
+
+| State | Next action |
+|---|---|
+| `accepted` | Only an authorized repeat of the same operation can continue an interrupted request before dispatch. |
+| `started` | Read the result later. Another request cannot take over the send. |
+| `succeeded` | Read the committed generation and revision. A successful edit kept its original address. |
+| `failed` | Read the reason. The earlier binding and idle deadline remain unchanged. |
+| `unknown` | The messenger may have accepted the request. A missing address cannot be inferred or cleaned up. |
+
+If a response was lost, repeat the same input with the same key. A recorded result never sends again
+or renews activity. Different input under that key returns `409 message_test_key_conflict`. A busy or
+stale slot returns `409 message_test_slot_conflict`. Never issue another create after an uncertain send.
+When `replacement_available` is true, show the duplicate risk and offer Send new or Cancel. Cancellation
+makes no request. After explicit confirmation repeat the same draft and slot with `intent: replace`,
+a fresh key, the previous `MT` ID in `replaces_operation_id` and `acknowledge_duplicate: true`.
+A changed draft cannot reuse that confirmation. Missing acknowledgement returns
+`409 message_test_confirmation_required`. A successful replacement starts a new generation and retains
+earlier confirmed addresses for manual cleanup.
+
+The Audit log records each operation and outcome without sample content. Expiry records an abandoned
+started operation as `unknown` even if the editor never reads it again. Editor tests never change
+Broken or run Alert Group commands, page people or send live Mentions. The existing Destination tests
+below and their effects on Broken stay independent.
 
 ### Send a draft to a Destination
 

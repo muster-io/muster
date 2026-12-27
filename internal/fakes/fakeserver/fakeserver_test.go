@@ -848,3 +848,60 @@ func TestFaultBodyContains(t *testing.T) {
 		}
 	}
 }
+
+func TestDisconnectAfter(t *testing.T) {
+	var posts atomic.Int32
+	var saved atomic.Value
+	s := fakeserver.New("Store", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			saved.Store(string(body))
+			posts.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		if body, ok := saved.Load().(string); ok {
+			_, _ = io.WriteString(w, body)
+		}
+	}))
+	server := httptest.NewServer(s)
+	defer server.Close()
+	url := server.URL + "/message"
+	if first := do(t, http.MethodGet, url, ""); first.status != http.StatusOK || first.body != "" {
+		t.Fatalf("warm read: %+v", first)
+	}
+	for _, bad := range []fakeserver.Fault{
+		{Path: "/message", DisconnectAfter: true, Status: http.StatusOK},
+		{Path: "/message", DisconnectAfter: true, DelayMs: 1},
+		{Path: "/message", DisconnectAfter: true, Body: "body"},
+	} {
+		if err := s.SetFault(bad); err == nil {
+			t.Fatal("accepted incompatible disconnect fault")
+		}
+	}
+	if err := s.SetFault(fakeserver.Fault{Path: "/message", DisconnectAfter: true, Times: 1}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader("saved"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		_ = res.Body.Close()
+		t.Fatalf("received headers: status %d", res.StatusCode)
+	}
+	reqs := s.Requests()
+	if posts.Load() != 1 || len(reqs) != 2 || reqs[0].Method != http.MethodGet || reqs[0].Status != http.StatusOK ||
+		reqs[1].Method != http.MethodPost || reqs[1].Status != 0 || reqs[1].Body != "saved" ||
+		reqs[0].RemoteAddr == "" || reqs[0].RemoteAddr != reqs[1].RemoteAddr {
+		t.Fatalf("expected one saved request on the warm connection, got %+v", reqs)
+	}
+	if got := do(t, http.MethodGet, url, ""); got.status != http.StatusOK || got.body != "saved" || posts.Load() != 1 {
+		t.Fatalf("read after disconnect: %+v, writes %d", got, posts.Load())
+	}
+}

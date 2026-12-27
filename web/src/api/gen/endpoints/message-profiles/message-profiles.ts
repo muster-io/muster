@@ -27,6 +27,8 @@ import type {
   ConflictResponse,
   CreateMessageProfileInput,
   ForbiddenResponse,
+  GetMessageTestOperationParams,
+  GetMessageTestSessionParams,
   LimitedResponse,
   ListMessageProfilesParams,
   MessageProfile,
@@ -34,6 +36,10 @@ import type {
   MessageProfileList,
   MessageProfilePreview,
   MessageProfileUpgradeStatus,
+  MessageTestOperation,
+  MessageTestOperationInput,
+  MessageTestSession,
+  MessageTestSessionInput,
   MessageTestTarget,
   MessageTestTargetInput,
   NotFoundResponse,
@@ -867,7 +873,445 @@ export const usePreviewMessageTestTarget = <TError = BadRequestResponse | Unauth
       > => {
       return useMutation(getPreviewMessageTestTargetMutationOptions(options), queryClient);
     }
-    export const getPreviewMessageProfileUrl = () => {
+    export const getCreateMessageTestSessionUrl = () => {
+
+
+
+
+  return `/api/v1/message-test-sessions`
+}
+
+/**
+ * Requires destinations:test, destinations:read, templates:preview and all applicable read
+ * permissions of previewMessageProfile together, including token scopes. Supply the proof
+ * from previewMessageTestTarget for this editor. An ordinary Destination also requires
+ * acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+ * source. No draft content is saved. Opening does not edit, publish or change Broken.
+ * Before activation only isolated development with the local fakes can exercise this path.
+ * Field errors in the supplied draft use JSON pointers under /draft.
+ * @summary Open an Editor test session without publishing
+ */
+export const createMessageTestSession = async (messageTestSessionInput: MessageTestSessionInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestSession> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageTestSession>(getCreateMessageTestSessionUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(messageTestSessionInput)
+  }
+);}
+
+
+
+
+
+export const getCreateMessageTestSessionMutationKey = () => ['createMessageTestSession'] as const;
+
+export const getCreateMessageTestSessionMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageTestSession>>, TError,CreateMessageTestSessionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createMessageTestSession>>, TError,CreateMessageTestSessionMutationVariables, TContext> => {
+
+const mutationKey = getCreateMessageTestSessionMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMessageTestSession>>, CreateMessageTestSessionMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createMessageTestSession(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateMessageTestSessionMutationResult = NonNullable<Awaited<ReturnType<typeof createMessageTestSession>>>
+    export type CreateMessageTestSessionMutationBody = MessageTestSessionInput
+    export type CreateMessageTestSessionMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse
+    export type CreateMessageTestSessionMutationVariables = {data: MessageTestSessionInput}
+
+    /**
+ * @summary Open an Editor test session without publishing
+ */
+export const useCreateMessageTestSession = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageTestSession>>, TError,CreateMessageTestSessionMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createMessageTestSession>>,
+        TError,
+        CreateMessageTestSessionMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateMessageTestSessionMutationOptions(options), queryClient);
+    }
+    export const getGetMessageTestSessionUrl = (sessionId: string,
+    params: GetMessageTestSessionParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/message-test-sessions/${sessionId}?${stringifiedParams}` : `/api/v1/message-test-sessions/${sessionId}`
+}
+
+/**
+ * Repeat the source and target access checks of createMessageTestSession, including the
+ * actual binding and current token scopes. A foreign, missing or expired session returns 404.
+ * Reading or restoring a session never renews it or triggers a messenger write.
+ * A stale source revision returns 412 even when the messenger target is unchanged.
+ * @summary Read the active editor's target and current slot
+ */
+export const getMessageTestSession = async (sessionId: string,
+    params: GetMessageTestSessionParams, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestSession> => {
+
+  return apiFetch<MessageTestSession>(getGetMessageTestSessionUrl(sessionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetMessageTestSessionQueryKey = (sessionId: string,
+    params?: GetMessageTestSessionParams,) => {
+    return [
+    `/api/v1/message-test-sessions/${sessionId}`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetMessageTestSessionQueryOptions = <TData = Awaited<ReturnType<typeof getMessageTestSession>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(sessionId: string,
+    params: GetMessageTestSessionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetMessageTestSessionQueryKey(sessionId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMessageTestSession>>> = ({ signal }) => getMessageTestSession(sessionId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: sessionId !== null && sessionId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMessageTestSession>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetMessageTestSessionQueryResult = NonNullable<Awaited<ReturnType<typeof getMessageTestSession>>>
+export type GetMessageTestSessionQueryError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse
+
+
+export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMessageTestSession>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    params: GetMessageTestSessionParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestSession>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMessageTestSession>>,
+          TError,
+          Awaited<ReturnType<typeof getMessageTestSession>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMessageTestSession>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    params: GetMessageTestSessionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestSession>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMessageTestSession>>,
+          TError,
+          Awaited<ReturnType<typeof getMessageTestSession>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMessageTestSession>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    params: GetMessageTestSessionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the active editor's target and current slot
+ */
+
+export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMessageTestSession>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    params: GetMessageTestSessionParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestSession>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetMessageTestSessionQueryOptions(sessionId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getCreateMessageTestOperationUrl = (sessionId: string,) => {
+
+
+
+
+  return `/api/v1/message-test-sessions/${sessionId}/operations`
+}
+
+/**
+ * Requires the active owner, editor, target and all rights to the supplied draft and
+ * source as in createMessageTestSession. The server chooses the address. It rechecks
+ * permissions, binding, slot, expiry and operation support after limiter waits.
+ * A key is unique in this session. An identical request returns the recorded state.
+ * A changed input under that key, a busy or stale slot or an invalid replacement
+ * returns 409. Accepted work may be started once by an authorized request. A started
+ * or unknown send is never issued again. Use a separate, explicitly confirmed
+ * replacement for an eligible failed or unknown operation. Cancel by making no request.
+ * Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+ * Field errors in the supplied draft use JSON pointers under /draft.
+ * @summary Send or update a test Root message
+ */
+export const createMessageTestOperation = async (sessionId: string,
+    messageTestOperationInput: MessageTestOperationInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestOperation> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageTestOperation>(getCreateMessageTestOperationUrl(sessionId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(messageTestOperationInput)
+  }
+);}
+
+
+
+
+
+export const getCreateMessageTestOperationMutationKey = () => ['createMessageTestOperation'] as const;
+
+export const getCreateMessageTestOperationMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageTestOperation>>, TError,CreateMessageTestOperationMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createMessageTestOperation>>, TError,CreateMessageTestOperationMutationVariables, TContext> => {
+
+const mutationKey = getCreateMessageTestOperationMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMessageTestOperation>>, CreateMessageTestOperationMutationVariables> = (props) => {
+          const {sessionId,data} = props ?? {};
+
+          return  createMessageTestOperation(sessionId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateMessageTestOperationMutationResult = NonNullable<Awaited<ReturnType<typeof createMessageTestOperation>>>
+    export type CreateMessageTestOperationMutationBody = MessageTestOperationInput
+    export type CreateMessageTestOperationMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse
+    export type CreateMessageTestOperationMutationVariables = {sessionId: string;data: MessageTestOperationInput}
+
+    /**
+ * @summary Send or update a test Root message
+ */
+export const useCreateMessageTestOperation = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageTestOperation>>, TError,CreateMessageTestOperationMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createMessageTestOperation>>,
+        TError,
+        CreateMessageTestOperationMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateMessageTestOperationMutationOptions(options), queryClient);
+    }
+    export const getGetMessageTestOperationUrl = (sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/message-test-sessions/${sessionId}/operations/${operationId}?${stringifiedParams}` : `/api/v1/message-test-sessions/${sessionId}/operations/${operationId}`
+}
+
+/**
+ * Check the active session, owner, editor, actual target and source permissions again.
+ * An unknown operation ID, a different owner or an expired session returns 404.
+ * An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+ * A stale source revision returns 412 even when the messenger target is unchanged.
+ * @summary Read the recorded outcome of one editor operation
+ */
+export const getMessageTestOperation = async (sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestOperation> => {
+
+  return apiFetch<MessageTestOperation>(getGetMessageTestOperationUrl(sessionId,operationId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetMessageTestOperationQueryKey = (sessionId: string,
+    operationId: string,
+    params?: GetMessageTestOperationParams,) => {
+    return [
+    `/api/v1/message-test-sessions/${sessionId}/operations/${operationId}`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetMessageTestOperationQueryOptions = <TData = Awaited<ReturnType<typeof getMessageTestOperation>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestOperation>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetMessageTestOperationQueryKey(sessionId,operationId,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMessageTestOperation>>> = ({ signal }) => getMessageTestOperation(sessionId,operationId,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: sessionId !== null && sessionId !== undefined && operationId !== null && operationId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMessageTestOperation>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetMessageTestOperationQueryResult = NonNullable<Awaited<ReturnType<typeof getMessageTestOperation>>>
+export type GetMessageTestOperationQueryError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse
+
+
+export function useGetMessageTestOperation<TData = Awaited<ReturnType<typeof getMessageTestOperation>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestOperation>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMessageTestOperation>>,
+          TError,
+          Awaited<ReturnType<typeof getMessageTestOperation>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetMessageTestOperation<TData = Awaited<ReturnType<typeof getMessageTestOperation>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestOperation>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMessageTestOperation>>,
+          TError,
+          Awaited<ReturnType<typeof getMessageTestOperation>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetMessageTestOperation<TData = Awaited<ReturnType<typeof getMessageTestOperation>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestOperation>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the recorded outcome of one editor operation
+ */
+
+export function useGetMessageTestOperation<TData = Awaited<ReturnType<typeof getMessageTestOperation>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
+ sessionId: string,
+    operationId: string,
+    params: GetMessageTestOperationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageTestOperation>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetMessageTestOperationQueryOptions(sessionId,operationId,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export const getPreviewMessageProfileUrl = () => {
 
 
 

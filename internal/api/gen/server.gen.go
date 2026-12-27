@@ -2813,6 +2813,108 @@ func (e MessageProfileUpgradeStatusPhase) Valid() bool {
 	}
 }
 
+// Defines values for MessageTestIntent.
+const (
+	MessageTestIntentCreate  MessageTestIntent = "create"
+	MessageTestIntentReplace MessageTestIntent = "replace"
+	MessageTestIntentUpdate  MessageTestIntent = "update"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestIntent enum.
+func (e MessageTestIntent) Valid() bool {
+	switch e {
+	case MessageTestIntentCreate:
+		return true
+	case MessageTestIntentReplace:
+		return true
+	case MessageTestIntentUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTestOperationReason.
+const (
+	MessageTestOperationReasonAccessDenied     MessageTestOperationReason = "access_denied"
+	MessageTestOperationReasonEditWindowClosed MessageTestOperationReason = "edit_window_closed"
+	MessageTestOperationReasonGone             MessageTestOperationReason = "gone"
+	MessageTestOperationReasonOutcomeUnknown   MessageTestOperationReason = "outcome_unknown"
+	MessageTestOperationReasonRateLimited      MessageTestOperationReason = "rate_limited"
+	MessageTestOperationReasonRefused          MessageTestOperationReason = "refused"
+	MessageTestOperationReasonTargetChanged    MessageTestOperationReason = "target_changed"
+	MessageTestOperationReasonUnavailable      MessageTestOperationReason = "unavailable"
+	MessageTestOperationReasonUnsupported      MessageTestOperationReason = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestOperationReason enum.
+func (e MessageTestOperationReason) Valid() bool {
+	switch e {
+	case MessageTestOperationReasonAccessDenied:
+		return true
+	case MessageTestOperationReasonEditWindowClosed:
+		return true
+	case MessageTestOperationReasonGone:
+		return true
+	case MessageTestOperationReasonOutcomeUnknown:
+		return true
+	case MessageTestOperationReasonRateLimited:
+		return true
+	case MessageTestOperationReasonRefused:
+		return true
+	case MessageTestOperationReasonTargetChanged:
+		return true
+	case MessageTestOperationReasonUnavailable:
+		return true
+	case MessageTestOperationReasonUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTestOperationState.
+const (
+	MessageTestOperationStateAccepted  MessageTestOperationState = "accepted"
+	MessageTestOperationStateFailed    MessageTestOperationState = "failed"
+	MessageTestOperationStateStarted   MessageTestOperationState = "started"
+	MessageTestOperationStateSucceeded MessageTestOperationState = "succeeded"
+	MessageTestOperationStateUnknown   MessageTestOperationState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestOperationState enum.
+func (e MessageTestOperationState) Valid() bool {
+	switch e {
+	case MessageTestOperationStateAccepted:
+		return true
+	case MessageTestOperationStateFailed:
+		return true
+	case MessageTestOperationStateStarted:
+		return true
+	case MessageTestOperationStateSucceeded:
+		return true
+	case MessageTestOperationStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTestSlot.
+const (
+	MessageTestSlotRoot MessageTestSlot = "root"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestSlot enum.
+func (e MessageTestSlot) Valid() bool {
+	switch e {
+	case MessageTestSlotRoot:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageTestTargetChannel.
 const (
 	MessageTestTargetChannelBridge     MessageTestTargetChannel = "bridge"
@@ -5038,16 +5140,16 @@ func (e TemplatePreviewResultSample) Valid() bool {
 
 // Defines values for TestMessageButtonMessage.
 const (
-	Reply TestMessageButtonMessage = "reply"
-	Root  TestMessageButtonMessage = "root"
+	TestMessageButtonMessageReply TestMessageButtonMessage = "reply"
+	TestMessageButtonMessageRoot  TestMessageButtonMessage = "root"
 )
 
 // Valid indicates whether the value is a known member of the TestMessageButtonMessage enum.
 func (e TestMessageButtonMessage) Valid() bool {
 	switch e {
-	case Reply:
+	case TestMessageButtonMessageReply:
 		return true
-	case Root:
+	case TestMessageButtonMessageRoot:
 		return true
 	default:
 		return false
@@ -10248,6 +10350,136 @@ type MessageTestCapabilities struct {
 	Reply             bool   `json:"reply"`
 }
 
+// MessageTestEditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+type MessageTestEditorId = string
+
+// MessageTestIntent Create an empty slot, edit a known message or explicitly confirm a new publication.
+type MessageTestIntent string
+
+// MessageTestOperation defines model for MessageTestOperation.
+type MessageTestOperation struct {
+	AcceptedAt time.Time `json:"accepted_at"`
+
+	// DuplicateRisk A message may already exist, possibly without a known address for later cleanup.
+	DuplicateRisk bool       `json:"duplicate_risk"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// Intent Create an empty slot, edit a known message or explicitly confirm a new publication.
+	Intent MessageTestIntent `json:"intent"`
+
+	// Reason A stable reason for a failure or uncertain result. Contains no provider response text.
+	Reason *MessageTestOperationReason `json:"reason,omitempty"`
+
+	// ReplacementAvailable The server can offer Send new or Cancel for this result. Recheck the current slot before replacing.
+	ReplacementAvailable bool `json:"replacement_available"`
+
+	// RootGeneration Generation committed on success or the expected generation otherwise.
+	RootGeneration int64 `json:"root_generation"`
+
+	// SessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	SessionId PublicId `json:"session_id"`
+
+	// Slot The Root message of this session.
+	Slot MessageTestSlot `json:"slot"`
+
+	// SlotRevision Revision committed on success or the expected slot revision otherwise.
+	SlotRevision int64      `json:"slot_revision"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+
+	// State Accepted precedes any call. Started has a single owner and cannot be taken over.
+	// Only succeeded changes the slot and activity. Unknown can conceal a successful send.
+	State MessageTestOperationState `json:"state"`
+}
+
+// MessageTestOperationReason A stable reason for a failure or uncertain result. Contains no provider response text.
+type MessageTestOperationReason string
+
+// MessageTestOperationState Accepted precedes any call. Started has a single owner and cannot be taken over.
+// Only succeeded changes the slot and activity. Unknown can conceal a successful send.
+type MessageTestOperationState string
+
+// MessageTestOperationInput defines model for MessageTestOperationInput.
+type MessageTestOperationInput struct {
+	// AcknowledgeDuplicate Required true for replace after accepting the risk that an earlier message may remain.
+	AcknowledgeDuplicate *bool `json:"acknowledge_duplicate,omitempty"`
+
+	// Draft The draft and source to render now. The channel and any explicit Destination must match this session.
+	Draft MessageProfileDraft `json:"draft"`
+
+	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+	EditorId MessageTestEditorId `json:"editor_id"`
+
+	// Intent Create an empty slot, edit a known message or explicitly confirm a new publication.
+	Intent MessageTestIntent `json:"intent"`
+
+	// OperationKey A fresh client-generated key per operation. Reuse only to repeat the same request.
+	OperationKey string `json:"operation_key"`
+
+	// ReplacesOperationId Required only for replace. The failed or unknown MT operation for this exact slot and draft.
+	ReplacesOperationId *PublicId `json:"replaces_operation_id,omitempty"`
+
+	// RootGeneration The expected generation from getMessageTestSession. Supply zero for the first publication.
+	RootGeneration int64 `json:"root_generation"`
+
+	// Slot The Root message of this session.
+	Slot MessageTestSlot `json:"slot"`
+
+	// SlotRevision The expected root_revision for the root slot. Supply zero for an empty slot.
+	SlotRevision int64 `json:"slot_revision"`
+}
+
+// MessageTestSession defines model for MessageTestSession.
+type MessageTestSession struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// ExpiresAt Inaccessible at or after this instant, four idle hours after last_activity_at.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// KnownMessageCount Current and earlier confirmed test messages still known to this session.
+	KnownMessageCount int64 `json:"known_message_count"`
+
+	// LastActivityAt Opening or the most recent newly confirmed success, on the business clock.
+	LastActivityAt time.Time `json:"last_activity_at"`
+
+	// LastOperation The most recently accepted operation, if any.
+	LastOperation    *MessageTestOperation `json:"last_operation,omitempty"`
+	RemainingSeconds int64                 `json:"remaining_seconds"`
+
+	// RootGeneration Zero initially. Publishing a new Root message advances the generation.
+	RootGeneration int64 `json:"root_generation"`
+
+	// RootRevision The current Root message slot revision. Zero before its first successful publication.
+	RootRevision int64             `json:"root_revision"`
+	Target       MessageTestTarget `json:"target"`
+}
+
+// MessageTestSessionInput defines model for MessageTestSessionInput.
+type MessageTestSessionInput struct {
+	// AcknowledgeOrdinary Set true only after accepting the warning for this ordinary Destination.
+	AcknowledgeOrdinary *bool `json:"acknowledge_ordinary,omitempty"`
+
+	// Confirmation The current proof from previewMessageTestTarget for this actor and editor.
+	Confirmation string `json:"confirmation"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId PublicId `json:"destination_id"`
+
+	// Draft Check access to this draft and its source. A later operation can supply an edited draft.
+	Draft MessageProfileDraft `json:"draft"`
+
+	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+	EditorId MessageTestEditorId `json:"editor_id"`
+}
+
+// MessageTestSlot The Root message of this session.
+type MessageTestSlot string
+
 // MessageTestTarget defines model for MessageTestTarget.
 type MessageTestTarget struct {
 	// Capabilities Eligibility at the time of the target check. Each operation checks current rights, age and
@@ -14968,6 +15200,15 @@ type MaintenanceWindowId = PublicId
 // MessageProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type MessageProfileId = PublicId
 
+// MessageTestEditor The editor instance from previewMessageTestTarget. Confers no permissions.
+type MessageTestEditor = MessageTestEditorId
+
+// MessageTestOperationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type MessageTestOperationId = PublicId
+
+// MessageTestSessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type MessageTestSessionId = PublicId
+
 // OverrideId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type OverrideId = PublicId
 
@@ -15728,6 +15969,18 @@ type UpdateMessageProfileParams struct {
 	IfMatch IfMatch `json:"If-Match"`
 }
 
+// GetMessageTestSessionParams defines parameters for GetMessageTestSession.
+type GetMessageTestSessionParams struct {
+	// EditorId The ID of the editor that opened this session.
+	EditorId MessageTestEditor `form:"editor_id" json:"editor_id"`
+}
+
+// GetMessageTestOperationParams defines parameters for GetMessageTestOperation.
+type GetMessageTestOperationParams struct {
+	// EditorId The ID of the editor that opened this session.
+	EditorId MessageTestEditor `form:"editor_id" json:"editor_id"`
+}
+
 // UpdateOidcSettingsParams defines parameters for UpdateOidcSettings.
 type UpdateOidcSettingsParams struct {
 	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
@@ -16225,6 +16478,12 @@ type CreateMessageProfileJSONRequestBody = CreateMessageProfileInput
 
 // UpdateMessageProfileJSONRequestBody defines body for UpdateMessageProfile for application/json ContentType.
 type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
+
+// CreateMessageTestSessionJSONRequestBody defines body for CreateMessageTestSession for application/json ContentType.
+type CreateMessageTestSessionJSONRequestBody = MessageTestSessionInput
+
+// CreateMessageTestOperationJSONRequestBody defines body for CreateMessageTestOperation for application/json ContentType.
+type CreateMessageTestOperationJSONRequestBody = MessageTestOperationInput
 
 // PreviewMessageTestTargetJSONRequestBody defines body for PreviewMessageTestTarget for application/json ContentType.
 type PreviewMessageTestTargetJSONRequestBody = MessageTestTargetInput
@@ -18910,6 +19169,18 @@ type ServerInterface interface {
 	// UpdateMessageProfile Edit a custom Message profile
 	// (PUT /message-profiles/{profile_id})
 	UpdateMessageProfile(w http.ResponseWriter, r *http.Request, profileId MessageProfileId, params UpdateMessageProfileParams)
+	// CreateMessageTestSession Open an Editor test session without publishing
+	// (POST /message-test-sessions)
+	CreateMessageTestSession(w http.ResponseWriter, r *http.Request)
+	// GetMessageTestSession Read the active editor's target and current slot
+	// (GET /message-test-sessions/{session_id})
+	GetMessageTestSession(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId, params GetMessageTestSessionParams)
+	// CreateMessageTestOperation Send or update a test Root message
+	// (POST /message-test-sessions/{session_id}/operations)
+	CreateMessageTestOperation(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId)
+	// GetMessageTestOperation Read the recorded outcome of one editor operation
+	// (GET /message-test-sessions/{session_id}/operations/{operation_id})
+	GetMessageTestOperation(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId, operationId MessageTestOperationId, params GetMessageTestOperationParams)
 	// PreviewMessageTestTarget Check the actual Destination for an Editor test session
 	// (POST /message-test-targets/preview)
 	PreviewMessageTestTarget(w http.ResponseWriter, r *http.Request)
@@ -24774,6 +25045,139 @@ func (siw *ServerInterfaceWrapper) UpdateMessageProfile(w http.ResponseWriter, r
 	handler.ServeHTTP(w, r)
 }
 
+// CreateMessageTestSession operation middleware
+func (siw *ServerInterfaceWrapper) CreateMessageTestSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateMessageTestSession(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMessageTestSession operation middleware
+func (siw *ServerInterfaceWrapper) GetMessageTestSession(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "session_id" -------------
+	var sessionId MessageTestSessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "session_id", r.PathValue("session_id"), &sessionId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "session_id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetMessageTestSessionParams
+
+	// ------------- Required query parameter "editor_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "editor_id", r.URL.Query(), &params.EditorId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "editor_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "editor_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMessageTestSession(w, r, sessionId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateMessageTestOperation operation middleware
+func (siw *ServerInterfaceWrapper) CreateMessageTestOperation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "session_id" -------------
+	var sessionId MessageTestSessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "session_id", r.PathValue("session_id"), &sessionId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "session_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateMessageTestOperation(w, r, sessionId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMessageTestOperation operation middleware
+func (siw *ServerInterfaceWrapper) GetMessageTestOperation(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "session_id" -------------
+	var sessionId MessageTestSessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "session_id", r.PathValue("session_id"), &sessionId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "session_id", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "operation_id" -------------
+	var operationId MessageTestOperationId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "operation_id", r.PathValue("operation_id"), &operationId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "operation_id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetMessageTestOperationParams
+
+	// ------------- Required query parameter "editor_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "editor_id", r.URL.Query(), &params.EditorId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "editor_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "editor_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMessageTestOperation(w, r, sessionId, operationId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PreviewMessageTestTarget operation middleware
 func (siw *ServerInterfaceWrapper) PreviewMessageTestTarget(w http.ResponseWriter, r *http.Request) {
 
@@ -28247,6 +28651,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-changes/preview", wrapper.AnalyzeMessageProfileChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-changes", wrapper.ApplyMessageProfileChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-targets/preview", wrapper.PreviewMessageTestTarget)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-sessions", wrapper.CreateMessageTestSession)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-test-sessions/{session_id}", wrapper.GetMessageTestSession)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-sessions/{session_id}/operations", wrapper.CreateMessageTestOperation)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-test-sessions/{session_id}/operations/{operation_id}", wrapper.GetMessageTestOperation)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-previews", wrapper.PreviewMessageProfile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/template-previews", wrapper.PreviewTemplate)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/account-links", wrapper.ListMyAccountLinks)
@@ -44060,6 +44468,762 @@ func (response UpdateMessageProfile501ApplicationProblemPlusJSONResponse) VisitU
 	return err
 }
 
+type CreateMessageTestSessionRequestObject struct {
+	Body *CreateMessageTestSessionJSONRequestBody
+}
+
+type CreateMessageTestSessionResponseObject interface {
+	VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error
+}
+
+type CreateMessageTestSession201JSONResponse MessageTestSession
+
+func (response CreateMessageTestSession201JSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession400ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession401ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession403ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession404ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession409ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession412ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession413ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession422ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession429ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession501ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestSession503ApplicationProblemPlusJSONResponse struct {
+	LimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestSession503ApplicationProblemPlusJSONResponse) VisitCreateMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSessionRequestObject struct {
+	SessionId MessageTestSessionId `json:"session_id"`
+	Params    GetMessageTestSessionParams
+}
+
+type GetMessageTestSessionResponseObject interface {
+	VisitGetMessageTestSessionResponse(w http.ResponseWriter) error
+}
+
+type GetMessageTestSession200JSONResponse MessageTestSession
+
+func (response GetMessageTestSession200JSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession400ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession401ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession403ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession404ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession409ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession412ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession429ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession501ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestSession503ApplicationProblemPlusJSONResponse struct {
+	LimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestSession503ApplicationProblemPlusJSONResponse) VisitGetMessageTestSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperationRequestObject struct {
+	SessionId MessageTestSessionId `json:"session_id"`
+	Body      *CreateMessageTestOperationJSONRequestBody
+}
+
+type CreateMessageTestOperationResponseObject interface {
+	VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error
+}
+
+type CreateMessageTestOperation200JSONResponse MessageTestOperation
+
+func (response CreateMessageTestOperation200JSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation400ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation401ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation403ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation404ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation409ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation412ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation413ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation422ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation429ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation501ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMessageTestOperation503ApplicationProblemPlusJSONResponse struct {
+	LimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateMessageTestOperation503ApplicationProblemPlusJSONResponse) VisitCreateMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperationRequestObject struct {
+	SessionId   MessageTestSessionId   `json:"session_id"`
+	OperationId MessageTestOperationId `json:"operation_id"`
+	Params      GetMessageTestOperationParams
+}
+
+type GetMessageTestOperationResponseObject interface {
+	VisitGetMessageTestOperationResponse(w http.ResponseWriter) error
+}
+
+type GetMessageTestOperation200JSONResponse MessageTestOperation
+
+func (response GetMessageTestOperation200JSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation400ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation401ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation403ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation404ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation409ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation412ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation429ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation501ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageTestOperation503ApplicationProblemPlusJSONResponse struct {
+	LimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageTestOperation503ApplicationProblemPlusJSONResponse) VisitGetMessageTestOperationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PreviewMessageTestTargetRequestObject struct {
 	Body *PreviewMessageTestTargetJSONRequestBody
 }
@@ -54066,6 +55230,18 @@ type StrictServerInterface interface {
 	// UpdateMessageProfile Edit a custom Message profile
 	// (PUT /message-profiles/{profile_id})
 	UpdateMessageProfile(ctx context.Context, request UpdateMessageProfileRequestObject) (UpdateMessageProfileResponseObject, error)
+	// CreateMessageTestSession Open an Editor test session without publishing
+	// (POST /message-test-sessions)
+	CreateMessageTestSession(ctx context.Context, request CreateMessageTestSessionRequestObject) (CreateMessageTestSessionResponseObject, error)
+	// GetMessageTestSession Read the active editor's target and current slot
+	// (GET /message-test-sessions/{session_id})
+	GetMessageTestSession(ctx context.Context, request GetMessageTestSessionRequestObject) (GetMessageTestSessionResponseObject, error)
+	// CreateMessageTestOperation Send or update a test Root message
+	// (POST /message-test-sessions/{session_id}/operations)
+	CreateMessageTestOperation(ctx context.Context, request CreateMessageTestOperationRequestObject) (CreateMessageTestOperationResponseObject, error)
+	// GetMessageTestOperation Read the recorded outcome of one editor operation
+	// (GET /message-test-sessions/{session_id}/operations/{operation_id})
+	GetMessageTestOperation(ctx context.Context, request GetMessageTestOperationRequestObject) (GetMessageTestOperationResponseObject, error)
 	// PreviewMessageTestTarget Check the actual Destination for an Editor test session
 	// (POST /message-test-targets/preview)
 	PreviewMessageTestTarget(ctx context.Context, request PreviewMessageTestTargetRequestObject) (PreviewMessageTestTargetResponseObject, error)
@@ -58374,6 +59550,125 @@ func (sh *strictHandler) UpdateMessageProfile(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateMessageProfileResponseObject); ok {
 		if err := validResponse.VisitUpdateMessageProfileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateMessageTestSession operation middleware
+func (sh *strictHandler) CreateMessageTestSession(w http.ResponseWriter, r *http.Request) {
+	var request CreateMessageTestSessionRequestObject
+
+	var body CreateMessageTestSessionJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateMessageTestSession(ctx, request.(CreateMessageTestSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateMessageTestSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateMessageTestSessionResponseObject); ok {
+		if err := validResponse.VisitCreateMessageTestSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetMessageTestSession operation middleware
+func (sh *strictHandler) GetMessageTestSession(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId, params GetMessageTestSessionParams) {
+	var request GetMessageTestSessionRequestObject
+
+	request.SessionId = sessionId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetMessageTestSession(ctx, request.(GetMessageTestSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetMessageTestSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetMessageTestSessionResponseObject); ok {
+		if err := validResponse.VisitGetMessageTestSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateMessageTestOperation operation middleware
+func (sh *strictHandler) CreateMessageTestOperation(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId) {
+	var request CreateMessageTestOperationRequestObject
+
+	request.SessionId = sessionId
+
+	var body CreateMessageTestOperationJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateMessageTestOperation(ctx, request.(CreateMessageTestOperationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateMessageTestOperation")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateMessageTestOperationResponseObject); ok {
+		if err := validResponse.VisitCreateMessageTestOperationResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetMessageTestOperation operation middleware
+func (sh *strictHandler) GetMessageTestOperation(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId, operationId MessageTestOperationId, params GetMessageTestOperationParams) {
+	var request GetMessageTestOperationRequestObject
+
+	request.SessionId = sessionId
+	request.OperationId = operationId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetMessageTestOperation(ctx, request.(GetMessageTestOperationRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetMessageTestOperation")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetMessageTestOperationResponseObject); ok {
+		if err := validResponse.VisitGetMessageTestOperationResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -6,13 +6,16 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/connections"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/messageprofiles"
@@ -25,9 +28,11 @@ const (
 )
 
 type testTargets struct {
-	requests []messagetests.Request
-	marked   bool
-	err      error
+	operation messagetests.Input
+	ordinary  bool
+	requests  []messagetests.Request
+	marked    bool
+	err       error
 }
 
 func (f *testTargets) Preview(_ context.Context, r messagetests.Request) (messagetests.Target, error) {
@@ -122,5 +127,146 @@ func TestMessageTestTargetAPI(t *testing.T) {
 		if a.status != tc.status || tc.code != "" && a.code(t) != tc.code || bytes.Contains(a.body, []byte("alerts")) {
 			t.Errorf("%v: %d %s", tc.err, a.status, a.body)
 		}
+	}
+}
+
+const (
+	editorSessionID   = "MS0000000000AA"
+	editorOperationID = "MT0000000000AA"
+	editorSessionsURL = "/api/v1/message-test-sessions"
+	editorDraft       = `{"channel":"mattermost","document":{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"buttons","settings":{}}]}}`
+)
+
+func (f *testTargets) Open(ctx context.Context, r messagetests.Request, ordinary bool, render messagetests.Render) (messagetests.Session, error) {
+	f.ordinary = ordinary
+	t, err := f.Preview(ctx, r)
+	if err != nil {
+		return messagetests.Session{}, err
+	}
+	_, _, err = render(ctx, r.DestinationID, nil)
+	return messagetests.Session{ID: editorSessionID, Target: t, RemainingSeconds: 14400}, err
+}
+
+func (f *testTargets) Session(ctx context.Context, r messagetests.Request, id string) (messagetests.Session, error) {
+	t, err := f.Preview(ctx, r)
+	t.DestinationID = mattermostID
+	last := messagetests.Operation{ID: editorOperationID, SessionID: id, Slot: "root", Intent: "create", State: "started"}
+	return messagetests.Session{ID: id, Target: t, LastOperation: &last}, err
+}
+
+func (f *testTargets) Run(ctx context.Context, r messagetests.Request, session string, in messagetests.Input, render messagetests.Render) (messagetests.Operation, error) {
+	if _, _, err := render(ctx, mattermostID, nil); err != nil {
+		return messagetests.Operation{}, err
+	}
+	f.operation = in
+	return f.Operation(ctx, r, session, editorOperationID)
+}
+
+func (f *testTargets) Operation(_ context.Context, r messagetests.Request, session, operation string) (messagetests.Operation, error) {
+	f.requests = append(f.requests, r)
+	return messagetests.Operation{ID: operation, SessionID: session, State: "unknown", Reason: "outcome_unknown",
+		Slot: "root", Intent: "create", ReplacementAvailable: true, DuplicateRisk: true}, f.err
+}
+
+func TestMessageTestSessionsAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	id := x.srv.tokens.(*fakeTokens).idents[fullToken]
+	id.Permissions = []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	open := `{"destination_id":"` + mattermostID + `","editor_id":"one","confirmation":"proof","acknowledge_ordinary":true,"draft":` + editorDraft + `}`
+	const operation = `{"editor_id":"one","operation_key":"first","slot":"root","intent":"create","root_generation":0,"slot_revision":0,"draft":` + editorDraft + `}`
+	const session = editorSessionsURL + "/" + editorSessionID
+	const operations = session + "/operations"
+	post := func(url, body string) answer { return x.as(t, fullToken, http.MethodPost, url, body) }
+	get := func(url string) answer { return x.as(t, fullToken, http.MethodGet, url+"?editor_id=one", "") }
+	if a := post(editorSessionsURL, open); a.status != http.StatusNotImplemented {
+		t.Fatalf("inactive: %d %s", a.status, a.body)
+	}
+	f, render := &testTargets{}, &budgetProfileRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = render, &fakeProfiles{}, newFakeOrganization()
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{ID: 7, Version: 8, PublicID: "CNAAAAAAAAAAA1", Type: connections.TypeMattermost}}}
+	x.srv.messageTests = f
+	for _, sample := range []string{`"profile_id":"MP0000000000AA"`, `"source":{"alert_group_id":"AGAAAAAAAAAAA1"}`, `"route_id":"RTAAAAAAAAAAA1"`} {
+		protected := strings.Replace(open, `"channel"`, sample+`,"channel"`, 1)
+		if a := post(editorSessionsURL, protected); a.status != http.StatusForbidden || len(f.requests) != 0 {
+			t.Fatalf("source rights: %d %s", a.status, a.body)
+		}
+	}
+	if a := post(editorSessionsURL, open); a.status != http.StatusCreated || a.json(t)["id"] != editorSessionID ||
+		!f.ordinary || f.requests[0].Confirmation != "proof" || f.requests[0].Actor != id.Actor() {
+		t.Fatalf("open: %d %s", a.status, a.body)
+	}
+	a := get(session)
+	view := a.json(t)
+	last, _ := view["last_operation"].(map[string]any)
+	target, _ := view["target"].(map[string]any)
+	if a.status != http.StatusOK || target["destination_id"] != mattermostID || last["id"] != editorOperationID ||
+		last["session_id"] != editorSessionID || last["slot"] != "root" || last["intent"] != "create" || last["state"] != "started" {
+		t.Fatalf("session: %d %s", a.status, a.body)
+	}
+	for _, invalid := range []string{
+		strings.Replace(operation, `"slot_revision":0,`, "", 1),
+		strings.Replace(operation, `"root_generation":0,`, "", 1),
+		strings.Replace(operation, `"slot":`, `"message_id":"forged","slot":`, 1),
+	} {
+		if a := post(operations, invalid); a.status != http.StatusBadRequest {
+			t.Fatalf("invalid request: %d %s", a.status, a.body)
+		}
+	}
+	for _, tc := range []struct {
+		fields, pointer string
+		status          int
+	}{
+		{`"destination_id":"DS0000000000ZZ"`, "/draft/destination_id", 422},
+		{`"source":{"example":"single_alert"},"simulation":{"resolved_indices":[],"resolved_count":0}`, "/draft/simulation/resolved_indices", 422},
+		{`"source":{"example":"single_alert"},"simulation":{"started_at":"2026-02-30T03:00:00Z"}`, "/draft/simulation/started_at", 400},
+		{strings.Replace(simulationJSON, "2026-10-12T03:00:00Z", "2026-02-30T03:00:00Z", 1), "/draft/source/alertmanager/alerts/0/startsAt", 400},
+	} {
+		for url, body := range map[string]string{editorSessionsURL: open, operations: operation} {
+			invalid := strings.Replace(body, `"channel"`, tc.fields+`,"channel"`, 1)
+			if a := post(url, invalid); a.status != tc.status || !strings.Contains(string(a.body), `"pointer":"`+tc.pointer+`"`) ||
+				f.operation.Key != "" || len(fd.sources) != 0 {
+				t.Fatalf("%s: want %d at %s, got %d %s", url, tc.status, tc.pointer, a.status, a.body)
+			}
+		}
+	}
+	if a := post(operations, operation); a.status != http.StatusOK || a.json(t)["reason"] != "outcome_unknown" ||
+		a.json(t)["duplicate_risk"] != true || a.json(t)["replacement_available"] != true || f.operation.Key != "first" {
+		t.Fatalf("operation: %d %s", a.status, a.body)
+	}
+	first := f.operation
+	replace := strings.Replace(operation, `"intent":"create"`, `"intent":"replace","replaces_operation_id":"`+editorOperationID+`","acknowledge_duplicate":true`, 1)
+	if a := post(operations, strings.Replace(replace, "first", "second", 1)); a.status != http.StatusOK ||
+		first.RequestDigest == f.operation.RequestDigest || first.ContentDigest != f.operation.ContentDigest ||
+		f.operation.Replaces != editorOperationID || !f.operation.Acknowledged {
+		t.Fatalf("replacement: %d %s", a.status, a.body)
+	}
+	if a := get(operations + "/" + editorOperationID); a.status != http.StatusOK || a.json(t)["session_id"] != editorSessionID ||
+		len(render.profiles) != 3 || len(fd.sources) != 0 {
+		t.Fatalf("recorded operation: %d %s", a.status, a.body)
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{messagetests.ErrClosed, 501, ""},
+		{messagetests.ErrSession, 404, ""},
+		{messagetests.ErrConfirmation, 409, "message_test_confirmation_required"},
+		{messagetests.ErrKeyConflict, 409, "message_test_key_conflict"},
+		{messagetests.ErrSlotConflict, 409, "message_test_slot_conflict"},
+	} {
+		f.err = tc.err
+		if a := get(session); a.status != tc.status || tc.code != "" && a.code(t) != tc.code {
+			t.Errorf("session error %v: %d %s", tc.err, a.status, a.body)
+		}
+		if errors.Is(tc.err, messagetests.ErrSession) {
+			if a := get(operations + "/" + editorOperationID); a.status != http.StatusNotFound {
+				t.Errorf("expired session returned an operation: %d %s", a.status, a.body)
+			}
+		}
+	}
+	id.Permissions = []auth.Permission{"destinations:test", "templates:preview"}
+	if a := get(session); a.status != http.StatusForbidden {
+		t.Fatalf("continuation without read: %d", a.status)
 	}
 }

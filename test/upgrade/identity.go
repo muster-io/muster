@@ -24,7 +24,8 @@ const (
 	profileRelease = "905ab81c0c8945d53e6865593e55bf32da974162"
 	baselineSchema = 87
 	profileSchema  = 95
-	editorSchema   = 96
+	markerSchema   = 96
+	editorSchema   = 97
 )
 
 type artifact struct {

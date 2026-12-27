@@ -352,6 +352,8 @@ var implemented = map[string]bool{
 	"CreateDestinationTestRunStep": true, "ListDestinationChainPlayOffers": true, "CreateDestinationChainPlay": true,
 	"GetMessageProfileUpgradeStatus": true, "ListMessageProfiles": true, "GetMessageProfile": true, "PreviewMessageProfile": true,
 	"PreviewMessageTestTarget": true, "CreateMessageProfile": true, "UpdateMessageProfile": true,
+	"CreateMessageTestSession": true, "GetMessageTestSession": true,
+	"CreateMessageTestOperation": true, "GetMessageTestOperation": true,
 	"AnalyzeMessageProfileChange": true, "ApplyMessageProfileChange": true,
 	"ListMyAccountLinks": true, "ListLinkableConnections": true,
 	"DeleteMyAccountLink": true, "StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,
@@ -425,8 +427,8 @@ func New(cfg Config) (*Server, error) {
 	strict := gen.NewStrictHandlerWithOptions(s, []gen.StrictMiddlewareFunc{notImplemented, withOIDCState},
 		gen.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
-				if op := infoFrom(r.Context()).operation; op != nil && op.id == "previewMessageProfile" {
-					if path := previewTimeError(r); path != "" {
+				if op := infoFrom(r.Context()).operation; op != nil {
+					if path := previewTimeError(r, op.id); path != "" {
 						writeProblem(w, r, fieldProblem(http.StatusBadRequest, path, fieldInvalidFormat, "Supply a valid RFC 3339 timestamp."))
 						return
 					}

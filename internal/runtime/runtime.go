@@ -1318,7 +1318,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	var tests api.MessageTests
 	if p.opts.Development {
 		tests = &messagetests.Service{OrgID: orgID, Pool: pool, Business: p.clocks.Business, Keys: p.keyring,
-			Connections: conns, Interactive: interactive, Allow: devMessageTestTarget}
+			// Registration follows API construction and precedes serving.
+			Real: p.clocks.Real, ReplicaID: func() string { return p.replica.ID() },
+			Connections: conns, Interactive: interactive, Allow: devMessageTestTarget, Audit: w, Holds: p.delivery}
 	}
 	p.routes.SetMessageProfiles(profiles)
 	p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
@@ -1413,6 +1415,8 @@ func (p *process) alertGroupRetention(ctx context.Context, orgID int64, now time
 func (p *process) newKeeper() *leader.Keeper {
 	id := p.replica.ID()
 	authPruner := auth.NewPruner(p.db.AuthPruner())
+	editorPruner := &messagetests.Service{Pool: p.db.MessagesDB(), Real: p.clocks.Real,
+		Audit: audit.NewWriter(p.log, p.clocks.Business)}
 	gapScan := &schedules.GapScan{Store: p.db.SchedulesStore(), Business: p.clocks.Business, Log: p.log,
 		RunbookBase: p.cfg.RunbookBaseURL.String()}
 	return leader.NewKeeper(p.db.LeaderSession, p.clocks.Real, p.log, id, leader.Tasks(leader.Work{
@@ -1511,6 +1515,7 @@ func (p *process) newKeeper() *leader.Keeper {
 		PruneDelivery: []leader.PruneTable{
 			{Name: "telegram_post_copies", Delete: p.prunePostCopies},
 			{Name: "telegram_chat_holds", Delete: p.delivery.PruneTelegramHolds},
+			{Name: "message_test_sessions", Delete: editorPruner.Prune},
 		},
 		PruneAccountLinks: []leader.PruneTable{
 			{Name: "account_link_requests", Delete: accountlinks.NewPruner(p.db.AccountLinksDB()).Requests},

@@ -540,6 +540,16 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		return forbidden(gen.LinkRulesRead)
 	case errors.Is(err, organization.ErrProfileImpactRequired):
 		return problem(http.StatusConflict, typeConflict, codeProfileImpactRequired, "Analyse and confirm the dependent Message profile changes first.")
+	case errors.Is(err, messagetests.ErrClosed):
+		return errNotImplemented
+	case errors.Is(err, messagetests.ErrSession):
+		return problem(http.StatusNotFound, typeNotFound, "", "No such active Editor test session or operation.")
+	case errors.Is(err, messagetests.ErrKeyConflict):
+		return problem(http.StatusConflict, typeConflict, "message_test_key_conflict", "Use a new operation key for a different request.")
+	case errors.Is(err, messagetests.ErrSlotConflict):
+		return problem(http.StatusConflict, typeConflict, "message_test_slot_conflict", "Read the current slot and operation before continuing.")
+	case errors.Is(err, messagetests.ErrConfirmation):
+		return problem(http.StatusConflict, typeConflict, "message_test_confirmation_required", "Confirm the current target or the previous attempt before continuing.")
 	case errors.Is(err, messagetests.ErrChanged):
 		return problem(http.StatusConflict, typeConflict, codeTestTargetChanged, "Check the Destination again before confirming it.")
 	case errors.Is(err, messagetests.ErrUnavailable):

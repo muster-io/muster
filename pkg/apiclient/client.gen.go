@@ -2815,6 +2815,108 @@ func (e MessageProfileUpgradeStatusPhase) Valid() bool {
 	}
 }
 
+// Defines values for MessageTestIntent.
+const (
+	MessageTestIntentCreate  MessageTestIntent = "create"
+	MessageTestIntentReplace MessageTestIntent = "replace"
+	MessageTestIntentUpdate  MessageTestIntent = "update"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestIntent enum.
+func (e MessageTestIntent) Valid() bool {
+	switch e {
+	case MessageTestIntentCreate:
+		return true
+	case MessageTestIntentReplace:
+		return true
+	case MessageTestIntentUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTestOperationReason.
+const (
+	MessageTestOperationReasonAccessDenied     MessageTestOperationReason = "access_denied"
+	MessageTestOperationReasonEditWindowClosed MessageTestOperationReason = "edit_window_closed"
+	MessageTestOperationReasonGone             MessageTestOperationReason = "gone"
+	MessageTestOperationReasonOutcomeUnknown   MessageTestOperationReason = "outcome_unknown"
+	MessageTestOperationReasonRateLimited      MessageTestOperationReason = "rate_limited"
+	MessageTestOperationReasonRefused          MessageTestOperationReason = "refused"
+	MessageTestOperationReasonTargetChanged    MessageTestOperationReason = "target_changed"
+	MessageTestOperationReasonUnavailable      MessageTestOperationReason = "unavailable"
+	MessageTestOperationReasonUnsupported      MessageTestOperationReason = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestOperationReason enum.
+func (e MessageTestOperationReason) Valid() bool {
+	switch e {
+	case MessageTestOperationReasonAccessDenied:
+		return true
+	case MessageTestOperationReasonEditWindowClosed:
+		return true
+	case MessageTestOperationReasonGone:
+		return true
+	case MessageTestOperationReasonOutcomeUnknown:
+		return true
+	case MessageTestOperationReasonRateLimited:
+		return true
+	case MessageTestOperationReasonRefused:
+		return true
+	case MessageTestOperationReasonTargetChanged:
+		return true
+	case MessageTestOperationReasonUnavailable:
+		return true
+	case MessageTestOperationReasonUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTestOperationState.
+const (
+	MessageTestOperationStateAccepted  MessageTestOperationState = "accepted"
+	MessageTestOperationStateFailed    MessageTestOperationState = "failed"
+	MessageTestOperationStateStarted   MessageTestOperationState = "started"
+	MessageTestOperationStateSucceeded MessageTestOperationState = "succeeded"
+	MessageTestOperationStateUnknown   MessageTestOperationState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestOperationState enum.
+func (e MessageTestOperationState) Valid() bool {
+	switch e {
+	case MessageTestOperationStateAccepted:
+		return true
+	case MessageTestOperationStateFailed:
+		return true
+	case MessageTestOperationStateStarted:
+		return true
+	case MessageTestOperationStateSucceeded:
+		return true
+	case MessageTestOperationStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageTestSlot.
+const (
+	MessageTestSlotRoot MessageTestSlot = "root"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestSlot enum.
+func (e MessageTestSlot) Valid() bool {
+	switch e {
+	case MessageTestSlotRoot:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageTestTargetChannel.
 const (
 	MessageTestTargetChannelBridge     MessageTestTargetChannel = "bridge"
@@ -5040,16 +5142,16 @@ func (e TemplatePreviewResultSample) Valid() bool {
 
 // Defines values for TestMessageButtonMessage.
 const (
-	Reply TestMessageButtonMessage = "reply"
-	Root  TestMessageButtonMessage = "root"
+	TestMessageButtonMessageReply TestMessageButtonMessage = "reply"
+	TestMessageButtonMessageRoot  TestMessageButtonMessage = "root"
 )
 
 // Valid indicates whether the value is a known member of the TestMessageButtonMessage enum.
 func (e TestMessageButtonMessage) Valid() bool {
 	switch e {
-	case Reply:
+	case TestMessageButtonMessageReply:
 		return true
-	case Root:
+	case TestMessageButtonMessageRoot:
 		return true
 	default:
 		return false
@@ -10250,6 +10352,136 @@ type MessageTestCapabilities struct {
 	Reply             bool   `json:"reply"`
 }
 
+// MessageTestEditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+type MessageTestEditorId = string
+
+// MessageTestIntent Create an empty slot, edit a known message or explicitly confirm a new publication.
+type MessageTestIntent string
+
+// MessageTestOperation defines model for MessageTestOperation.
+type MessageTestOperation struct {
+	AcceptedAt time.Time `json:"accepted_at"`
+
+	// DuplicateRisk A message may already exist, possibly without a known address for later cleanup.
+	DuplicateRisk bool       `json:"duplicate_risk"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// Intent Create an empty slot, edit a known message or explicitly confirm a new publication.
+	Intent MessageTestIntent `json:"intent"`
+
+	// Reason A stable reason for a failure or uncertain result. Contains no provider response text.
+	Reason *MessageTestOperationReason `json:"reason,omitempty"`
+
+	// ReplacementAvailable The server can offer Send new or Cancel for this result. Recheck the current slot before replacing.
+	ReplacementAvailable bool `json:"replacement_available"`
+
+	// RootGeneration Generation committed on success or the expected generation otherwise.
+	RootGeneration int64 `json:"root_generation"`
+
+	// SessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	SessionId PublicId `json:"session_id"`
+
+	// Slot The Root message of this session.
+	Slot MessageTestSlot `json:"slot"`
+
+	// SlotRevision Revision committed on success or the expected slot revision otherwise.
+	SlotRevision int64      `json:"slot_revision"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+
+	// State Accepted precedes any call. Started has a single owner and cannot be taken over.
+	// Only succeeded changes the slot and activity. Unknown can conceal a successful send.
+	State MessageTestOperationState `json:"state"`
+}
+
+// MessageTestOperationReason A stable reason for a failure or uncertain result. Contains no provider response text.
+type MessageTestOperationReason string
+
+// MessageTestOperationState Accepted precedes any call. Started has a single owner and cannot be taken over.
+// Only succeeded changes the slot and activity. Unknown can conceal a successful send.
+type MessageTestOperationState string
+
+// MessageTestOperationInput defines model for MessageTestOperationInput.
+type MessageTestOperationInput struct {
+	// AcknowledgeDuplicate Required true for replace after accepting the risk that an earlier message may remain.
+	AcknowledgeDuplicate *bool `json:"acknowledge_duplicate,omitempty"`
+
+	// Draft The draft and source to render now. The channel and any explicit Destination must match this session.
+	Draft MessageProfileDraft `json:"draft"`
+
+	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+	EditorId MessageTestEditorId `json:"editor_id"`
+
+	// Intent Create an empty slot, edit a known message or explicitly confirm a new publication.
+	Intent MessageTestIntent `json:"intent"`
+
+	// OperationKey A fresh client-generated key per operation. Reuse only to repeat the same request.
+	OperationKey string `json:"operation_key"`
+
+	// ReplacesOperationId Required only for replace. The failed or unknown MT operation for this exact slot and draft.
+	ReplacesOperationId *PublicId `json:"replaces_operation_id,omitempty"`
+
+	// RootGeneration The expected generation from getMessageTestSession. Supply zero for the first publication.
+	RootGeneration int64 `json:"root_generation"`
+
+	// Slot The Root message of this session.
+	Slot MessageTestSlot `json:"slot"`
+
+	// SlotRevision The expected root_revision for the root slot. Supply zero for an empty slot.
+	SlotRevision int64 `json:"slot_revision"`
+}
+
+// MessageTestSession defines model for MessageTestSession.
+type MessageTestSession struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// ExpiresAt Inaccessible at or after this instant, four idle hours after last_activity_at.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// KnownMessageCount Current and earlier confirmed test messages still known to this session.
+	KnownMessageCount int64 `json:"known_message_count"`
+
+	// LastActivityAt Opening or the most recent newly confirmed success, on the business clock.
+	LastActivityAt time.Time `json:"last_activity_at"`
+
+	// LastOperation The most recently accepted operation, if any.
+	LastOperation    *MessageTestOperation `json:"last_operation,omitempty"`
+	RemainingSeconds int64                 `json:"remaining_seconds"`
+
+	// RootGeneration Zero initially. Publishing a new Root message advances the generation.
+	RootGeneration int64 `json:"root_generation"`
+
+	// RootRevision The current Root message slot revision. Zero before its first successful publication.
+	RootRevision int64             `json:"root_revision"`
+	Target       MessageTestTarget `json:"target"`
+}
+
+// MessageTestSessionInput defines model for MessageTestSessionInput.
+type MessageTestSessionInput struct {
+	// AcknowledgeOrdinary Set true only after accepting the warning for this ordinary Destination.
+	AcknowledgeOrdinary *bool `json:"acknowledge_ordinary,omitempty"`
+
+	// Confirmation The current proof from previewMessageTestTarget for this actor and editor.
+	Confirmation string `json:"confirmation"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId PublicId `json:"destination_id"`
+
+	// Draft Check access to this draft and its source. A later operation can supply an edited draft.
+	Draft MessageProfileDraft `json:"draft"`
+
+	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+	EditorId MessageTestEditorId `json:"editor_id"`
+}
+
+// MessageTestSlot The Root message of this session.
+type MessageTestSlot string
+
 // MessageTestTarget defines model for MessageTestTarget.
 type MessageTestTarget struct {
 	// Capabilities Eligibility at the time of the target check. Each operation checks current rights, age and
@@ -14970,6 +15202,15 @@ type MaintenanceWindowId = PublicId
 // MessageProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type MessageProfileId = PublicId
 
+// MessageTestEditor The editor instance from previewMessageTestTarget. Confers no permissions.
+type MessageTestEditor = MessageTestEditorId
+
+// MessageTestOperationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type MessageTestOperationId = PublicId
+
+// MessageTestSessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+type MessageTestSessionId = PublicId
+
 // OverrideId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 type OverrideId = PublicId
 
@@ -15730,6 +15971,18 @@ type UpdateMessageProfileParams struct {
 	IfMatch IfMatch `json:"If-Match"`
 }
 
+// GetMessageTestSessionParams defines parameters for GetMessageTestSession.
+type GetMessageTestSessionParams struct {
+	// EditorId The ID of the editor that opened this session.
+	EditorId MessageTestEditor `form:"editor_id" json:"editor_id"`
+}
+
+// GetMessageTestOperationParams defines parameters for GetMessageTestOperation.
+type GetMessageTestOperationParams struct {
+	// EditorId The ID of the editor that opened this session.
+	EditorId MessageTestEditor `form:"editor_id" json:"editor_id"`
+}
+
 // UpdateOidcSettingsParams defines parameters for UpdateOidcSettings.
 type UpdateOidcSettingsParams struct {
 	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
@@ -16227,6 +16480,12 @@ type CreateMessageProfileJSONRequestBody = CreateMessageProfileInput
 
 // UpdateMessageProfileJSONRequestBody defines body for UpdateMessageProfile for application/json ContentType.
 type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
+
+// CreateMessageTestSessionJSONRequestBody defines body for CreateMessageTestSession for application/json ContentType.
+type CreateMessageTestSessionJSONRequestBody = MessageTestSessionInput
+
+// CreateMessageTestOperationJSONRequestBody defines body for CreateMessageTestOperation for application/json ContentType.
+type CreateMessageTestOperationJSONRequestBody = MessageTestOperationInput
 
 // PreviewMessageTestTargetJSONRequestBody defines body for PreviewMessageTestTarget for application/json ContentType.
 type PreviewMessageTestTargetJSONRequestBody = MessageTestTargetInput
@@ -20255,6 +20514,92 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
 	UpdateMessageProfile(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMessageTestSessionWithBody Open an Editor test session without publishing
+	//
+	// Requires destinations:test, destinations:read, templates:preview and all applicable read
+	// permissions of previewMessageProfile together, including token scopes. Supply the proof
+	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+	// source. No draft content is saved. Opening does not edit, publish or change Broken.
+	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+	CreateMessageTestSessionWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMessageTestSession Open an Editor test session without publishing
+	//
+	// Requires destinations:test, destinations:read, templates:preview and all applicable read
+	// permissions of previewMessageProfile together, including token scopes. Supply the proof
+	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+	// source. No draft content is saved. Opening does not edit, publish or change Broken.
+	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+	CreateMessageTestSession(ctx context.Context, body CreateMessageTestSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetMessageTestSession Read the active editor's target and current slot
+	//
+	// Repeat the source and target access checks of createMessageTestSession, including the
+	// actual binding and current token scopes. A foreign, missing or expired session returns 404.
+	// Reading or restoring a session never renews it or triggers a messenger write.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
+	//
+	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
+	GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMessageTestOperationWithBody Send or update a test Root message
+	//
+	// Requires the active owner, editor, target and all rights to the supplied draft and
+	// source as in createMessageTestSession. The server chooses the address. It rechecks
+	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// A key is unique in this session. An identical request returns the recorded state.
+	// A changed input under that key, a busy or stale slot or an invalid replacement
+	// returns 409. Accepted work may be started once by an authorized request. A started
+	// or unknown send is never issued again. Use a separate, explicitly confirmed
+	// replacement for an eligible failed or unknown operation. Cancel by making no request.
+	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+	CreateMessageTestOperationWithBody(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMessageTestOperation Send or update a test Root message
+	//
+	// Requires the active owner, editor, target and all rights to the supplied draft and
+	// source as in createMessageTestSession. The server chooses the address. It rechecks
+	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// A key is unique in this session. An identical request returns the recorded state.
+	// A changed input under that key, a busy or stale slot or an invalid replacement
+	// returns 409. Accepted work may be started once by an authorized request. A started
+	// or unknown send is never issued again. Use a separate, explicitly confirmed
+	// replacement for an eligible failed or unknown operation. Cancel by making no request.
+	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+	CreateMessageTestOperation(ctx context.Context, sessionId MessageTestSessionId, body CreateMessageTestOperationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetMessageTestOperation Read the recorded outcome of one editor operation
+	//
+	// Check the active session, owner, editor, actual target and source permissions again.
+	// An unknown operation ID, a different owner or an expired session returns 404.
+	// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
+	//
+	// Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
+	GetMessageTestOperation(ctx context.Context, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PreviewMessageTestTargetWithBody Check the actual Destination for an Editor test session
 	//
@@ -24802,6 +25147,152 @@ func (c *Client) UpdateMessageProfileWithBody(ctx context.Context, profileId Mes
 // Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
 func (c *Client) UpdateMessageProfile(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateMessageProfileRequest(c.Server, profileId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMessageTestSessionWithBody Open an Editor test session without publishing
+//
+// Requires destinations:test, destinations:read, templates:preview and all applicable read
+// permissions of previewMessageProfile together, including token scopes. Supply the proof
+// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+// source. No draft content is saved. Opening does not edit, publish or change Broken.
+// Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+func (c *Client) CreateMessageTestSessionWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMessageTestSessionRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMessageTestSession Open an Editor test session without publishing
+//
+// Requires destinations:test, destinations:read, templates:preview and all applicable read
+// permissions of previewMessageProfile together, including token scopes. Supply the proof
+// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+// source. No draft content is saved. Opening does not edit, publish or change Broken.
+// Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+func (c *Client) CreateMessageTestSession(ctx context.Context, body CreateMessageTestSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMessageTestSessionRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetMessageTestSession Read the active editor's target and current slot
+//
+// Repeat the source and target access checks of createMessageTestSession, including the
+// actual binding and current token scopes. A foreign, missing or expired session returns 404.
+// Reading or restoring a session never renews it or triggers a messenger write.
+// A stale source revision returns 412 even when the messenger target is unchanged.
+//
+// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
+func (c *Client) GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetMessageTestSessionRequest(c.Server, sessionId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMessageTestOperationWithBody Send or update a test Root message
+//
+// Requires the active owner, editor, target and all rights to the supplied draft and
+// source as in createMessageTestSession. The server chooses the address. It rechecks
+// permissions, binding, slot, expiry and operation support after limiter waits.
+// A key is unique in this session. An identical request returns the recorded state.
+// A changed input under that key, a busy or stale slot or an invalid replacement
+// returns 409. Accepted work may be started once by an authorized request. A started
+// or unknown send is never issued again. Use a separate, explicitly confirmed
+// replacement for an eligible failed or unknown operation. Cancel by making no request.
+// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+func (c *Client) CreateMessageTestOperationWithBody(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMessageTestOperationRequestWithBody(c.Server, sessionId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMessageTestOperation Send or update a test Root message
+//
+// Requires the active owner, editor, target and all rights to the supplied draft and
+// source as in createMessageTestSession. The server chooses the address. It rechecks
+// permissions, binding, slot, expiry and operation support after limiter waits.
+// A key is unique in this session. An identical request returns the recorded state.
+// A changed input under that key, a busy or stale slot or an invalid replacement
+// returns 409. Accepted work may be started once by an authorized request. A started
+// or unknown send is never issued again. Use a separate, explicitly confirmed
+// replacement for an eligible failed or unknown operation. Cancel by making no request.
+// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+func (c *Client) CreateMessageTestOperation(ctx context.Context, sessionId MessageTestSessionId, body CreateMessageTestOperationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMessageTestOperationRequest(c.Server, sessionId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetMessageTestOperation Read the recorded outcome of one editor operation
+//
+// Check the active session, owner, editor, actual target and source permissions again.
+// An unknown operation ID, a different owner or an expired session returns 404.
+// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+// A stale source revision returns 412 even when the messenger target is unchanged.
+//
+// Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
+func (c *Client) GetMessageTestOperation(ctx context.Context, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetMessageTestOperationRequest(c.Server, sessionId, operationId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -34382,6 +34873,214 @@ func NewUpdateMessageProfileRequestWithBody(server string, profileId MessageProf
 	return req, nil
 }
 
+// NewCreateMessageTestSessionRequest calls the generic CreateMessageTestSession builder with application/json body
+func NewCreateMessageTestSessionRequest(server string, body CreateMessageTestSessionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateMessageTestSessionRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateMessageTestSessionRequestWithBody constructs an http.Request for the CreateMessageTestSession method, with any body, and a specified content type
+func NewCreateMessageTestSessionRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-test-sessions")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetMessageTestSessionRequest constructs an http.Request for the GetMessageTestSession method
+func NewGetMessageTestSessionRequest(server string, sessionId MessageTestSessionId, params *GetMessageTestSessionParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-test-sessions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "editor_id", params.EditorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateMessageTestOperationRequest calls the generic CreateMessageTestOperation builder with application/json body
+func NewCreateMessageTestOperationRequest(server string, sessionId MessageTestSessionId, body CreateMessageTestOperationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateMessageTestOperationRequestWithBody(server, sessionId, "application/json", bodyReader)
+}
+
+// NewCreateMessageTestOperationRequestWithBody constructs an http.Request for the CreateMessageTestOperation method, with any body, and a specified content type
+func NewCreateMessageTestOperationRequestWithBody(server string, sessionId MessageTestSessionId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-test-sessions/%s/operations", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetMessageTestOperationRequest constructs an http.Request for the GetMessageTestOperation method
+func NewGetMessageTestOperationRequest(server string, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "operation_id", operationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-test-sessions/%s/operations/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "editor_id", params.EditorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewPreviewMessageTestTargetRequest calls the generic PreviewMessageTestTarget builder with application/json body
 func NewPreviewMessageTestTargetRequest(server string, body PreviewMessageTestTargetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -40555,6 +41254,96 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
 	UpdateMessageProfileWithResponse(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateMessageProfileResponse, error)
+
+	// CreateMessageTestSessionWithBodyWithResponse Open an Editor test session without publishing
+	//
+	// Requires destinations:test, destinations:read, templates:preview and all applicable read
+	// permissions of previewMessageProfile together, including token scopes. Supply the proof
+	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+	// source. No draft content is saved. Opening does not edit, publish or change Broken.
+	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+	CreateMessageTestSessionWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageTestSessionResponse, error)
+
+	// CreateMessageTestSessionWithResponse Open an Editor test session without publishing
+	//
+	// Requires destinations:test, destinations:read, templates:preview and all applicable read
+	// permissions of previewMessageProfile together, including token scopes. Supply the proof
+	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+	// source. No draft content is saved. Opening does not edit, publish or change Broken.
+	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+	CreateMessageTestSessionWithResponse(ctx context.Context, body CreateMessageTestSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageTestSessionResponse, error)
+
+	// GetMessageTestSessionWithResponse Read the active editor's target and current slot
+	//
+	// Repeat the source and target access checks of createMessageTestSession, including the
+	// actual binding and current token scopes. A foreign, missing or expired session returns 404.
+	// Reading or restoring a session never renews it or triggers a messenger write.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
+	GetMessageTestSessionWithResponse(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*GetMessageTestSessionResponse, error)
+
+	// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message
+	//
+	// Requires the active owner, editor, target and all rights to the supplied draft and
+	// source as in createMessageTestSession. The server chooses the address. It rechecks
+	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// A key is unique in this session. An identical request returns the recorded state.
+	// A changed input under that key, a busy or stale slot or an invalid replacement
+	// returns 409. Accepted work may be started once by an authorized request. A started
+	// or unknown send is never issued again. Use a separate, explicitly confirmed
+	// replacement for an eligible failed or unknown operation. Cancel by making no request.
+	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+	CreateMessageTestOperationWithBodyWithResponse(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageTestOperationResponse, error)
+
+	// CreateMessageTestOperationWithResponse Send or update a test Root message
+	//
+	// Requires the active owner, editor, target and all rights to the supplied draft and
+	// source as in createMessageTestSession. The server chooses the address. It rechecks
+	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// A key is unique in this session. An identical request returns the recorded state.
+	// A changed input under that key, a busy or stale slot or an invalid replacement
+	// returns 409. Accepted work may be started once by an authorized request. A started
+	// or unknown send is never issued again. Use a separate, explicitly confirmed
+	// replacement for an eligible failed or unknown operation. Cancel by making no request.
+	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+	CreateMessageTestOperationWithResponse(ctx context.Context, sessionId MessageTestSessionId, body CreateMessageTestOperationJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageTestOperationResponse, error)
+
+	// GetMessageTestOperationWithResponse Read the recorded outcome of one editor operation
+	//
+	// Check the active session, owner, editor, actual target and source permissions again.
+	// An unknown operation ID, a different owner or an expired session returns 404.
+	// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
+	GetMessageTestOperationWithResponse(ctx context.Context, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams, reqEditors ...RequestEditorFn) (*GetMessageTestOperationResponse, error)
 
 	// PreviewMessageTestTargetWithBodyWithResponse Check the actual Destination for an Editor test session
 	//
@@ -53600,6 +54389,506 @@ func (r UpdateMessageProfileResponse) ContentType() string {
 	return ""
 }
 
+// CreateMessageTestSessionResponse429Headers the declared response headers of an HTTP 429 response for CreateMessageTestSession
+type CreateMessageTestSessionResponse429Headers struct {
+	RetryAfter *int
+}
+
+// CreateMessageTestSessionResponse503Headers the declared response headers of an HTTP 503 response for CreateMessageTestSession
+type CreateMessageTestSessionResponse503Headers struct {
+	RetryAfter *int
+}
+
+type CreateMessageTestSessionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *MessageTestSession
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *PayloadTooLarge
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Limited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateMessageTestSessionResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *CreateMessageTestSessionResponse503Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateMessageTestSessionResponse) GetJSON201() *MessageTestSession {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON413() *PayloadTooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateMessageTestSessionResponse) GetApplicationproblemJSON503() *Limited {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateMessageTestSessionResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateMessageTestSessionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateMessageTestSessionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateMessageTestSessionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetMessageTestSessionResponse429Headers the declared response headers of an HTTP 429 response for GetMessageTestSession
+type GetMessageTestSessionResponse429Headers struct {
+	RetryAfter *int
+}
+
+// GetMessageTestSessionResponse503Headers the declared response headers of an HTTP 503 response for GetMessageTestSession
+type GetMessageTestSessionResponse503Headers struct {
+	RetryAfter *int
+}
+
+type GetMessageTestSessionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageTestSession
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Limited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetMessageTestSessionResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *GetMessageTestSessionResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetMessageTestSessionResponse) GetJSON200() *MessageTestSession {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON503() *Limited {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetMessageTestSessionResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetMessageTestSessionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetMessageTestSessionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetMessageTestSessionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateMessageTestOperationResponse429Headers the declared response headers of an HTTP 429 response for CreateMessageTestOperation
+type CreateMessageTestOperationResponse429Headers struct {
+	RetryAfter *int
+}
+
+// CreateMessageTestOperationResponse503Headers the declared response headers of an HTTP 503 response for CreateMessageTestOperation
+type CreateMessageTestOperationResponse503Headers struct {
+	RetryAfter *int
+}
+
+type CreateMessageTestOperationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageTestOperation
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *PayloadTooLarge
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Limited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateMessageTestOperationResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *CreateMessageTestOperationResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateMessageTestOperationResponse) GetJSON200() *MessageTestOperation {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON413() *PayloadTooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateMessageTestOperationResponse) GetApplicationproblemJSON503() *Limited {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateMessageTestOperationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateMessageTestOperationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateMessageTestOperationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateMessageTestOperationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetMessageTestOperationResponse429Headers the declared response headers of an HTTP 429 response for GetMessageTestOperation
+type GetMessageTestOperationResponse429Headers struct {
+	RetryAfter *int
+}
+
+// GetMessageTestOperationResponse503Headers the declared response headers of an HTTP 503 response for GetMessageTestOperation
+type GetMessageTestOperationResponse503Headers struct {
+	RetryAfter *int
+}
+
+type GetMessageTestOperationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageTestOperation
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Limited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetMessageTestOperationResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *GetMessageTestOperationResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetMessageTestOperationResponse) GetJSON200() *MessageTestOperation {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON503() *Limited {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetMessageTestOperationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetMessageTestOperationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetMessageTestOperationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetMessageTestOperationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // PreviewMessageTestTargetResponse429Headers the declared response headers of an HTTP 429 response for PreviewMessageTestTarget
 type PreviewMessageTestTargetResponse429Headers struct {
 	RetryAfter *int
@@ -64152,6 +65441,132 @@ func (c *ClientWithResponses) UpdateMessageProfileWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseUpdateMessageProfileResponse(rsp)
+}
+
+// CreateMessageTestSessionWithBodyWithResponse Open an Editor test session without publishing
+//
+// Requires destinations:test, destinations:read, templates:preview and all applicable read
+// permissions of previewMessageProfile together, including token scopes. Supply the proof
+// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+// source. No draft content is saved. Opening does not edit, publish or change Broken.
+// Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+func (c *ClientWithResponses) CreateMessageTestSessionWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageTestSessionResponse, error) {
+	rsp, err := c.CreateMessageTestSessionWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMessageTestSessionResponse(rsp)
+}
+
+// CreateMessageTestSessionWithResponse Open an Editor test session without publishing
+//
+// Requires destinations:test, destinations:read, templates:preview and all applicable read
+// permissions of previewMessageProfile together, including token scopes. Supply the proof
+// from previewMessageTestTarget for this editor. An ordinary Destination also requires
+// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
+// source. No draft content is saved. Opening does not edit, publish or change Broken.
+// Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
+func (c *ClientWithResponses) CreateMessageTestSessionWithResponse(ctx context.Context, body CreateMessageTestSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageTestSessionResponse, error) {
+	rsp, err := c.CreateMessageTestSession(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMessageTestSessionResponse(rsp)
+}
+
+// GetMessageTestSessionWithResponse Read the active editor's target and current slot
+//
+// Repeat the source and target access checks of createMessageTestSession, including the
+// actual binding and current token scopes. A foreign, missing or expired session returns 404.
+// Reading or restoring a session never renews it or triggers a messenger write.
+// A stale source revision returns 412 even when the messenger target is unchanged.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
+func (c *ClientWithResponses) GetMessageTestSessionWithResponse(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*GetMessageTestSessionResponse, error) {
+	rsp, err := c.GetMessageTestSession(ctx, sessionId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetMessageTestSessionResponse(rsp)
+}
+
+// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message
+//
+// Requires the active owner, editor, target and all rights to the supplied draft and
+// source as in createMessageTestSession. The server chooses the address. It rechecks
+// permissions, binding, slot, expiry and operation support after limiter waits.
+// A key is unique in this session. An identical request returns the recorded state.
+// A changed input under that key, a busy or stale slot or an invalid replacement
+// returns 409. Accepted work may be started once by an authorized request. A started
+// or unknown send is never issued again. Use a separate, explicitly confirmed
+// replacement for an eligible failed or unknown operation. Cancel by making no request.
+// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+func (c *ClientWithResponses) CreateMessageTestOperationWithBodyWithResponse(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageTestOperationResponse, error) {
+	rsp, err := c.CreateMessageTestOperationWithBody(ctx, sessionId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMessageTestOperationResponse(rsp)
+}
+
+// CreateMessageTestOperationWithResponse Send or update a test Root message
+//
+// Requires the active owner, editor, target and all rights to the supplied draft and
+// source as in createMessageTestSession. The server chooses the address. It rechecks
+// permissions, binding, slot, expiry and operation support after limiter waits.
+// A key is unique in this session. An identical request returns the recorded state.
+// A changed input under that key, a busy or stale slot or an invalid replacement
+// returns 409. Accepted work may be started once by an authorized request. A started
+// or unknown send is never issued again. Use a separate, explicitly confirmed
+// replacement for an eligible failed or unknown operation. Cancel by making no request.
+// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
+func (c *ClientWithResponses) CreateMessageTestOperationWithResponse(ctx context.Context, sessionId MessageTestSessionId, body CreateMessageTestOperationJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageTestOperationResponse, error) {
+	rsp, err := c.CreateMessageTestOperation(ctx, sessionId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMessageTestOperationResponse(rsp)
+}
+
+// GetMessageTestOperationWithResponse Read the recorded outcome of one editor operation
+//
+// Check the active session, owner, editor, actual target and source permissions again.
+// An unknown operation ID, a different owner or an expired session returns 404.
+// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+// A stale source revision returns 412 even when the messenger target is unchanged.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
+func (c *ClientWithResponses) GetMessageTestOperationWithResponse(ctx context.Context, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams, reqEditors ...RequestEditorFn) (*GetMessageTestOperationResponse, error) {
+	rsp, err := c.GetMessageTestOperation(ctx, sessionId, operationId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetMessageTestOperationResponse(rsp)
 }
 
 // PreviewMessageTestTargetWithBodyWithResponse Check the actual Destination for an Editor test session
@@ -76832,6 +78247,482 @@ func ParseUpdateMessageProfileResponse(rsp *http.Response) (*UpdateMessageProfil
 			headers.RetryAfter = &value
 		}
 		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateMessageTestSessionResponse parses an HTTP response from a CreateMessageTestSessionWithResponse call
+func ParseCreateMessageTestSessionResponse(rsp *http.Response) (*CreateMessageTestSessionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateMessageTestSessionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest MessageTestSession
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest PayloadTooLarge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Limited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CreateMessageTestSessionResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers CreateMessageTestSessionResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetMessageTestSessionResponse parses an HTTP response from a GetMessageTestSessionWithResponse call
+func ParseGetMessageTestSessionResponse(rsp *http.Response) (*GetMessageTestSessionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetMessageTestSessionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageTestSession
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Limited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetMessageTestSessionResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers GetMessageTestSessionResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateMessageTestOperationResponse parses an HTTP response from a CreateMessageTestOperationWithResponse call
+func ParseCreateMessageTestOperationResponse(rsp *http.Response) (*CreateMessageTestOperationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateMessageTestOperationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageTestOperation
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest PayloadTooLarge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Limited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CreateMessageTestOperationResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers CreateMessageTestOperationResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetMessageTestOperationResponse parses an HTTP response from a GetMessageTestOperationWithResponse call
+func ParseGetMessageTestOperationResponse(rsp *http.Response) (*GetMessageTestOperationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetMessageTestOperationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageTestOperation
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Limited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetMessageTestOperationResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers GetMessageTestOperationResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
 	}
 
 	return response, nil

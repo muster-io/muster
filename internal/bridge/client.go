@@ -334,6 +334,36 @@ func (c *Client) postMessage(ctx context.Context, class outbound.Class, key stri
 	return out, res, r
 }
 
+// postEditorMessage always uses the operation's key, even on a bridge
+// without replay storage. Never reuse the ordinary delivery retry policy.
+func (c *Client) postEditorMessage(ctx context.Context, key string, in gen.MessageInput) delivery.Outcome {
+	if len(key) == 0 || len(key) > 255 || strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	ctx = requestlog.WithEditor(ctx, key)
+	res, r := c.do(ctx, outbound.ClassInteractive, "postMessage", http.MethodPost, "messages", idempotency(key), in, nil)
+	if !r.OK() {
+		return r.Outcome()
+	}
+	var answer struct {
+		MessageID string `json:"message_id"`
+		ThreadRef string `json:"thread_ref"`
+		Replayed  *bool  `json:"replayed"`
+		Truncated *bool  `json:"truncated"`
+	}
+	if res.Status != http.StatusCreated || unmarshalExact(res.Body, &answer) != nil || answer.Truncated == nil ||
+		answer.Replayed == nil || *answer.Replayed || !validID(answer.MessageID) || utf8.RuneCountInString(answer.ThreadRef) > maxID ||
+		!c.editorAddress(answer.MessageID) || !c.editorAddress(answer.ThreadRef) {
+		// A replay on a new operation key cannot prove which draft was posted.
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown}
+	}
+	return delivery.Outcome{Kind: delivery.OutcomeOK, Status: res.Status, MessageID: answer.MessageID, ThreadRef: answer.ThreadRef}
+}
+
+func (c *Client) editorAddress(value string) bool {
+	return !strings.ContainsRune(value, 0) && c.settings.mask(value) == value
+}
+
 // EditMessage calls editMessage (C-22.FR-6): it replaces the message messageID with the envelope in, which has no
 // Mentions and is always Quiet.
 func (c *Client) EditMessage(ctx context.Context, class outbound.Class, messageID string, in gen.MessageContent) (

@@ -57,7 +57,7 @@ func checkMarkerAudit(t *testing.T, api patClient, id string, mark bool) {
 }
 
 // TestMarkTestDestinations runs the candidate's interactive reads against
-// the four local fakes. No editor session or messenger write is possible.
+// the four local fakes. The check opens no session and makes no messenger write.
 func TestMarkTestDestinations(t *testing.T) {
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
@@ -169,7 +169,9 @@ func TestMarkTestDestinations(t *testing.T) {
 	if p.sends() != sends || after != before || reads <= interactive || h.count(t, `SELECT count(*) FROM deliveries`) != 0 ||
 		h.count(t, `SELECT count(*) FROM thread_replies`) != 0 ||
 		h.count(t, `SELECT count(*) FROM audit_log WHERE action='destination.tested'`) != 0 ||
-		h.count(t, `SELECT count(*) FROM pg_class WHERE relname IN ('message_test_sessions','message_test_operations','message_test_posts')`) != 0 ||
+		h.count(t, `SELECT count(*) FROM message_test_sessions`) != 0 ||
+		h.count(t, `SELECT count(*) FROM message_test_operations`) != 0 ||
+		h.count(t, `SELECT count(*) FROM message_test_posts`) != 0 ||
 		h.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='active' AND NOT editor_ready`) != 1 {
 		t.Fatal("target checks changed delivery, counters or editor availability")
 	}

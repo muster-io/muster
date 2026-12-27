@@ -32,6 +32,16 @@ SELECT (phase = 'active' AND editor_ready)::boolean
 FROM message_profile_upgrade WHERE org_id = @org_id
 FOR SHARE;
 
+-- Only isolated development can use local fakes before activation. Both
+-- supported upgrades predate 0096 and lack this fresh Organization cutoff.
+-- Recheck the caller, live registrations and C-44 claims after the wait.
+-- The shared lock permits an ordinary C-44 writer while excluding activation.
+-- name: LockDevelopmentMessageTestGate :one
+SELECT (phase = 'active' AND NOT preexisting AND NOT editor_ready
+        AND editor_since IS NOT DISTINCT FROM '-infinity'::timestamptz)::boolean AS fresh
+FROM message_profile_upgrade WHERE org_id = @org_id
+FOR SHARE;
+
 -- Check liveness and both drains before doing work or waiting for a
 -- writer. A caller must identify its own live registration.
 -- name: EditorActivationCandidate :one
@@ -122,3 +132,180 @@ WITH live AS (
 )
 UPDATE message_profile_drain SET editor_claim_revision = editor_claim_revision + 1
 WHERE singleton AND EXISTS (SELECT FROM activated);
+
+-- Opening does not reserve a slot or authorize any future request.
+-- name: CreateMessageTestSession :one
+INSERT INTO message_test_sessions (
+    org_id, public_id, actor_kind, actor_id, editor_id, destination_id, destination_public_id,
+    destination_version, connection_id, connection_version, channel, team_id, chat_id,
+    discussion_chat_id, binding_key_id, binding_digest, source_access, created_at, last_activity_at
+) VALUES (
+    @org_id, @public_id, @actor_kind, @actor_id, @editor_id, @destination_id, @destination_public_id,
+    @destination_version, @connection_id, @connection_version, @channel, @team_id, @chat_id,
+    @discussion_chat_id, @binding_key_id, @binding_digest, @source_access, @now, @now
+)
+RETURNING *;
+
+-- Always lock the session before its slots. Read the business clock after
+-- the wait and reject idle sessions before using even a recorded result.
+-- name: LockMessageTestSession :one
+SELECT * FROM message_test_sessions
+WHERE org_id = @org_id AND public_id = @public_id AND editor_id = @editor_id
+  AND actor_kind = @actor_kind AND actor_id = @actor_id
+FOR UPDATE;
+
+-- name: CountMessageTestPosts :one
+SELECT count(*) FROM message_test_posts
+WHERE org_id = @org_id AND session_id = @session_id
+  AND removal_state NOT IN ('removed', 'absent', 'removed_or_absent');
+
+-- name: CurrentMessageTestPost :one
+SELECT * FROM message_test_posts
+WHERE org_id = @org_id AND session_id = @session_id AND is_current
+  AND slot = @slot AND root_generation = @root_generation;
+
+-- name: MessageTestOperationByKey :one
+SELECT * FROM message_test_operations
+WHERE org_id = @org_id AND session_id = @session_id AND operation_key = @operation_key;
+
+-- name: MessageTestOperationByID :one
+SELECT * FROM message_test_operations
+WHERE org_id = @org_id AND session_id = @session_id AND public_id = @public_id;
+
+-- The last attempt in a slot is the only one that can offer replacement.
+-- Order by acceptance under the session lock, even at a frozen clock.
+-- name: LatestMessageTestOperation :one
+SELECT * FROM message_test_operations
+WHERE org_id = @org_id AND session_id = @session_id AND slot = @slot
+ORDER BY id DESC LIMIT 1;
+
+-- A failed replacement cannot hide an earlier uncertain publication.
+-- An empty slot alone does not establish permission to create.
+-- name: UncertainMessageTestPublication :one
+SELECT EXISTS (
+    SELECT FROM message_test_operations
+    WHERE org_id = @org_id AND session_id = @session_id AND slot = @slot
+      AND root_generation = @root_generation AND state = 'unknown' AND intent IN ('create', 'replace')
+)::boolean;
+
+-- Root changes exclude work on any reply, including a reply already
+-- claimed by another replica. Distinct event slots remain independent.
+-- name: MessageTestSlotBusy :one
+SELECT EXISTS (
+    SELECT FROM message_test_operations
+    WHERE org_id = @org_id AND session_id = @session_id AND state IN ('accepted', 'started')
+      AND (@slot::text = 'root' OR slot IN ('root', @slot) OR intent = 'remove')
+)::boolean;
+
+-- Use the same locked session for the checks above and acceptance. Commit
+-- the accepted row and Audit log entry before starting the interactive path.
+-- name: AcceptMessageTestOperation :one
+INSERT INTO message_test_operations (
+    org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access,
+    intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, accepted_at, audit_context
+) VALUES (
+    @org_id, @session_id, @public_id, @operation_key, @request_digest, @content_digest, @source_access,
+    @intent, @slot, @root_generation, @slot_revision, @replaces_operation_id, @post_id, @now, @audit_context
+)
+RETURNING *;
+
+-- After limiter waits recheck gate, rights, address, capability, expiry
+-- and slot in the same transaction. Dispatch only on a successful commit.
+-- Skip a competing locker instead of starting with a probe from before
+-- the wait. The caller bounds all other lock waits in this transaction.
+-- name: StartMessageTestOperation :one
+UPDATE message_test_operations o
+SET state = 'started', started_by = @replica_id::text, started_at = @now::timestamptz,
+    claim_until = @deadline::timestamptz
+WHERE o.org_id = @org_id AND o.session_id = @session_id AND o.id = (
+    SELECT c.id FROM message_test_operations c
+    WHERE c.org_id = @org_id AND c.session_id = @session_id AND c.id = @operation_id
+    FOR UPDATE SKIP LOCKED
+)
+  AND o.state = 'accepted' AND o.request_digest = @request_digest
+RETURNING *;
+
+-- A preflight refusal never crosses the dispatch boundary.
+-- name: RefuseMessageTestOperation :one
+UPDATE message_test_operations
+SET state = 'failed', reason = @reason, finished_at = @now::timestamptz
+WHERE org_id = @org_id AND session_id = @session_id AND id = @operation_id AND state = 'accepted'
+RETURNING *;
+
+-- Hold the parent locks for a read, a late result or a batch of idle
+-- sessions. Only started work can have reached the messenger. A live
+-- accepted operation remains resumable through an authorized repeat.
+-- name: ExpireMessageTestClaims :many
+UPDATE message_test_operations o
+SET state = CASE WHEN o.state = 'started' THEN 'unknown' ELSE 'failed' END,
+    reason = CASE WHEN o.state = 'started' THEN 'outcome_unknown' ELSE 'unavailable' END,
+    finished_at = @now::timestamptz
+WHERE o.org_id = @org_id AND o.session_id = ANY(@session_ids::bigint[])
+  AND o.state IN ('accepted', 'started')
+  AND (o.claim_until <= @real_now::timestamptz OR EXISTS (
+      SELECT FROM message_test_sessions s
+      WHERE s.org_id = @org_id AND s.id = o.session_id AND s.last_activity_at <= @idle_before::timestamptz
+  ))
+RETURNING *;
+
+-- Commit together with any slot change, new address, activity and audit.
+-- Zero rows invalidates the entire result transaction.
+-- name: FinishMessageTestOperation :one
+UPDATE message_test_operations
+SET state = @outcome::text, reason = @reason, finished_at = @now::timestamptz,
+    post_id = coalesce(sqlc.narg(confirmed_post_id)::bigint, post_id)
+WHERE org_id = @org_id AND session_id = @session_id AND id = @operation_id
+  AND state = 'started' AND started_by = @replica_id::text AND claim_until > @real_now::timestamptz
+  AND @outcome IN ('succeeded', 'failed', 'unknown')
+RETURNING *;
+
+-- Advance the generation only for a new publication. Updating the current
+-- message increments its revision while keeping its original address.
+-- name: ConfirmMessageTestRoot :one
+UPDATE message_test_sessions
+SET root_generation = root_generation + CASE WHEN @new_root::boolean THEN 1 ELSE 0 END,
+    root_revision = root_revision + 1, source_access = @source_access,
+    last_activity_at = greatest(last_activity_at, @now::timestamptz)
+WHERE org_id = @org_id AND id = @session_id AND last_activity_at > @idle_before::timestamptz
+  AND root_generation = @expected_generation::bigint AND root_revision = @expected_revision::bigint
+RETURNING *;
+
+-- A new generation begins without any current reply or discussion copy.
+-- Preserve the exact earlier addresses for manual cleanup.
+-- name: RetireMessageTestGeneration :execrows
+UPDATE message_test_posts SET is_current = false
+WHERE org_id = @org_id AND session_id = @session_id AND root_generation = @root_generation AND is_current;
+
+-- name: RecordMessageTestRoot :one
+INSERT INTO message_test_posts (
+    org_id, session_id, root_generation, slot, revision, is_current,
+    in_discussion, message_id, thread_ref, published_at
+) VALUES (
+    @org_id, @session_id, @root_generation, 'root', @revision, true,
+    false, @message_id, @thread_ref, @published_at
+)
+RETURNING *;
+
+-- name: RecordMessageTestRootEdit :one
+UPDATE message_test_posts SET revision = revision + 1
+WHERE org_id = @org_id AND session_id = @session_id AND id = @post_id
+  AND slot = 'root' AND is_current AND root_generation = @root_generation AND revision = @revision
+  AND removal_state = 'pending'
+RETURNING *;
+
+-- Keep the original target while recording the outcomes of abandoned
+-- operations, even if the Destination has since changed or been removed.
+-- name: LockIdleMessageTestSessions :many
+SELECT id, destination_public_id FROM message_test_sessions
+WHERE org_id = @org_id AND last_activity_at <= @idle_before::timestamptz
+ORDER BY last_activity_at, id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED;
+
+-- Delete only the locked batch, after the outcome entries in this same
+-- transaction. A pending operation must never disappear in a cascade.
+-- name: PruneMessageTestSessions :execrows
+DELETE FROM message_test_sessions s
+WHERE s.org_id = @org_id AND s.id = ANY(@session_ids::bigint[])
+  AND s.last_activity_at <= @idle_before::timestamptz AND NOT EXISTS (
+      SELECT FROM message_test_operations o
+      WHERE o.org_id = @org_id AND o.session_id = s.id AND o.state IN ('accepted', 'started')
+  );

@@ -355,10 +355,27 @@ func (e *Error) Error() string { return e.msg }
 
 func (e *Error) Unwrap() error { return e.cause }
 
+type singleAttempt struct{}
+
+// WithSingleAttempt marks a write with a non-empty body which must never be replayed.
+// The mask replaces the usual per-request mask on this call only.
+func WithSingleAttempt(ctx context.Context, mask func(*Record)) context.Context {
+	return context.WithValue(ctx, singleAttempt{}, mask)
+}
+
 // Do sends req and makes further attempts as the client's class allows. The returned error is an *Error whenever the
 // outcome is not ok. A client with a Recorder and an Owner records each attempt once it has its outcome, before the
 // next one.
 func (c *Client) Do(ctx context.Context, req Request) (Result, error) {
+	mask, once := ctx.Value(singleAttempt{}).(func(*Record))
+	if once {
+		if len(req.Body) == 0 {
+			return Result{Outcome: OutcomeFatal}, &Error{Outcome: OutcomeFatal, msg: "single attempt requires a body"}
+		}
+		if mask != nil {
+			req.MaskRecord = mask
+		}
+	}
 	u, err := c.target(req.URL)
 	if err != nil {
 		c.observe(OutcomeFatal, 0)
@@ -368,7 +385,7 @@ func (c *Client) Do(ctx context.Context, req Request) (Result, error) {
 		res, ex, elapsed, err := c.attempt(ctx, req, u)
 		res.Attempts = n
 		c.record(ctx, req, u, n, res, ex, elapsed, err)
-		if err == nil || !c.cfg.Class.retries(res.Outcome) {
+		if err == nil || once || !c.cfg.Class.retries(res.Outcome) {
 			return res, err
 		}
 		// The delay asked for is kept exactly; without one, or with none left, the class backs off.
@@ -469,6 +486,12 @@ func (c *Client) send(ctx context.Context, req Request, u *url.URL) (Result, exc
 	hreq, err := http.NewRequestWithContext(actx, method, u.String(), body)
 	if err != nil {
 		return Result{Outcome: OutcomeFatal}, exchange{}, &Error{Outcome: OutcomeFatal, msg: c.redact(err.Error())}
+	}
+	if ctx.Value(singleAttempt{}) != nil {
+		// NewRequest recognises bytes.Reader and supplies GetBody. With
+		// Idempotency-Key this would let Transport repeat even a POST on
+		// a reused connection that drops before the response headers.
+		hreq.GetBody = nil
 	}
 	hreq.Header = sentHeader(req.Header)
 	ex := exchange{sent: true, header: hreq.Header}

@@ -60,7 +60,7 @@ func checkGo(root string, cfg Config) ([]Diagnostic, error) {
 		return nil, fmt.Errorf("load packages: %w", errors.Join(errs...))
 	}
 	var adapters []*adapter
-	for _, ac := range []MessengerConfig{cfg.Messenger, cfg.Gateway, cfg.DirectMessenger} {
+	for _, ac := range []MessengerConfig{cfg.Messenger, cfg.Gateway, cfg.DirectMessenger, cfg.Editor} {
 		a, err := findAdapter(pkgs, cfg.Module, ac)
 		if err != nil {
 			return nil, err
@@ -107,7 +107,7 @@ type adapter struct {
 	cfg  MessengerConfig
 }
 
-// findAdapter returns the interface of rule 3 that ac names, the messenger adapter or the Notification gateway, or nil
+// findAdapter returns the interface of rule 3 that ac names, or nil
 // while its package does not exist yet. A package without the configured interface is an error, so a rename cannot
 // switch the rule off silently.
 func findAdapter(pkgs []*packages.Package, module string, ac MessengerConfig) (*adapter, error) {

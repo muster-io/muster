@@ -35,8 +35,9 @@ func checkEditorExpansion(t *testing.T, pool *pgxpool.Pool, schema uint) {
 		(SELECT count(*) FROM pg_class WHERE relname IN
 			('message_test_sessions','message_test_operations','message_test_posts'))`).
 		Scan(&columns, &triggers, &constraints, &tables)
-	if err != nil || tables != 0 || schema == editorSchema && (columns != 5 || triggers != 4 || constraints != 2) ||
-		schema < editorSchema && (columns != 0 || triggers != 0 || constraints != 0) {
+	if err != nil || schema < editorSchema && tables != 0 || schema >= editorSchema && tables != 3 ||
+		schema >= markerSchema && (columns != 5 || triggers != 4 || constraints != 2) ||
+		schema < markerSchema && (columns != 0 || triggers != 0 || constraints != 0) {
 		t.Fatalf("schema %d editor columns=%d triggers=%d validated=%d session tables=%d: %v",
 			schema, columns, triggers, constraints, tables, err)
 	}
@@ -90,7 +91,7 @@ func (f *fixture) markAcrossVersions(old, next api, id string, original response
 	return updated.etag
 }
 
-func (f *fixture) editorClosed(next api, replica string, profiles bool) {
+func (f *fixture) editorClosed(next api, replica, id string, profiles bool) {
 	t := f.t
 	t.Helper()
 	me := next.request(t, http.MethodGet, "/api/v1/me", nil, http.StatusOK).body
@@ -101,9 +102,19 @@ func (f *fixture) editorClosed(next api, replica string, profiles bool) {
 			CROSS JOIN message_profile_drain h WHERE u.org_id=$1 AND h.singleton`, f.org, replica, profiles) {
 		t.Fatalf("expected editor gate closed and Message profile readiness=%t for %s", profiles, replica)
 	}
-	next.request(t, http.MethodPost, "/api/v1/message-test-sessions", object{}, http.StatusNotFound)
+	// Use a checked target and a real built-in, even during backfill. An
+	// invalid body could be refused by validation before reaching the gate.
+	in := object{"destination_id": id, "editor_id": "upgrade"}
+	proof := next.request(t, http.MethodPost, "/api/v1/message-test-targets/preview", in, http.StatusOK)
+	in["confirmation"], in["acknowledge_ordinary"] = proof.body["confirmation"], true
+	in["draft"] = object{"channel": "bridge", "source": object{"example": "single_alert"},
+		"profile_id": scalar[string](f, "SELECT public_id FROM message_profiles WHERE org_id=$1 AND system_key='compact'", f.org)}
+	next.request(t, http.MethodPost, "/api/v1/message-test-sessions", in, http.StatusNotImplemented)
 	checkEditorExpansion(t, f.pool, editorSchema)
-	if f.deliverySnapshot().calls[1] != 0 || len(f.h.InProcess.Bridge.Messages()) != 0 ||
+	if scalar[int](f, `SELECT (SELECT count(*) FROM message_test_sessions WHERE org_id=$1)
+		+ (SELECT count(*) FROM message_test_operations WHERE org_id=$1)
+		+ (SELECT count(*) FROM message_test_posts WHERE org_id=$1)`, f.org) != 0 ||
+		f.deliverySnapshot().calls[1] != 0 || len(f.h.InProcess.Bridge.Messages()) != 0 ||
 		scalar[int](f, "SELECT count(*) FROM thread_replies WHERE org_id=$1", f.org) != 0 ||
 		scalar[int](f, "SELECT count(*) FROM audit_log WHERE org_id=$1 AND action='destination.tested'", f.org) != 0 {
 		t.Fatal("editor checks caused a messenger write, Thread reply or Destination test")
@@ -151,7 +162,7 @@ func TestEditorUpgrade(t *testing.T) {
 		if !profiles {
 			f.waitForPresentations(next)
 		}
-		f.editorClosed(next, currentID, profiles)
+		f.editorClosed(next, currentID, id, profiles)
 		tag := f.markAcrossVersions(a, next, id, original)
 		if f.observe("mixed marker writes", 1, 201, 429) != before || f.updates() != 0 {
 			t.Fatal("marker writes changed old work")
@@ -169,7 +180,7 @@ func TestEditorUpgrade(t *testing.T) {
 			f.observe("candidate restart", 1, 201, 429) != before {
 			t.Fatal("restart lost previous work or the marker")
 		}
-		f.editorClosed(next, newID, profiles)
+		f.editorClosed(next, newID, id, profiles)
 		refresh := scalar[time.Time](f, "SELECT refreshed_at FROM replicas WHERE replica_id=$1", oldID)
 		old.Interrupt(t)
 		old.WaitExit(t)
@@ -191,6 +202,6 @@ func TestEditorUpgrade(t *testing.T) {
 			f.updates() != 0 || scalar[int](f, "SELECT count(*) FROM deliveries WHERE org_id=$1", f.org) != 2 {
 			t.Fatal("expected a handover of the same delivery and no extra work")
 		}
-		f.editorClosed(next, newID, true)
+		f.editorClosed(next, newID, id, true)
 	})
 }

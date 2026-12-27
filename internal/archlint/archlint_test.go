@@ -176,6 +176,9 @@ func TestProbes(t *testing.T) {
 			}
 		})
 	}
+	if !names["message_test_editor"] {
+		t.Error("the probe of the editor clients is not registered")
+	}
 	if !names["domain_logger"] {
 		t.Error("the probe of the domain logger is not registered")
 	}
@@ -261,6 +264,20 @@ func TestRunErrors(t *testing.T) {
 					"type DirectMessenger interface{ SendDirect(text string) error }\n",
 			},
 			want: "rule 3: internal/delivery.DirectMessenger has no method EditDirect",
+		},
+		{
+			name: "editor root edit missing",
+			files: map[string]string{
+				"go.mod": goMod,
+				"internal/delivery/adapter.go": `package delivery
+
+type Adapter interface { Publish(); Update(); Reply() }
+type Gateway interface { Notify() }
+type DirectMessenger interface { SendDirect(); EditDirect() }
+type Editor interface { PublishEditorRoot() }
+`,
+			},
+			want: "rule 3: internal/delivery.Editor has no method UpdateEditorRoot",
 		},
 	}
 	for _, tt := range tests {

@@ -53,6 +53,9 @@ const (
 	TimelineEntry      Prefix = "TE"
 	Team               Prefix = "TM"
 	ScheduleOverride   Prefix = "VR"
+
+	MessageTestSession   Prefix = "MS"
+	MessageTestOperation Prefix = "MT"
 )
 
 // Alphabet is Crockford base32: the digits and the upper-case letters without I, L, O and U.

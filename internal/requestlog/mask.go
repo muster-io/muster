@@ -376,7 +376,7 @@ func recordTextOf(body []byte, notification bool, account string, original int64
 	// the JSON before secret substitution, which can split even a number.
 	// On a webhook inspect the original here, before any shape masking.
 	if original == 0 && account == "" {
-		text = maskPrivatePresses(text)
+		text = maskTelegramUpdates(text)
 	}
 	text = clean(text)
 	if account != "" {
@@ -406,8 +406,86 @@ func recordTextOf(body []byte, notification bool, account string, original int64
 // tokens before general Secrets can overwrite part of the original JSON.
 func MaskTelegramPoll(r *outbound.Record) {
 	if len(r.ResponseBody) != 0 {
-		r.ResponseBody = []byte(maskShape(maskPrivatePresses(string(r.ResponseBody))))
+		r.ResponseBody = []byte(maskShape(maskTelegramUpdates(string(r.ResponseBody))))
 	}
+}
+
+// A copy may arrive before the send response and a button press can
+// include the original post long after the session expired. Match the
+// mark on each message. Keep the original update and all addresses.
+func maskTelegramUpdates(s string) string {
+	s = maskPrivatePresses(s)
+	if !strings.Contains(s, "🧪") && !strings.Contains(s, `\u`) {
+		return s
+	}
+	if !json.Valid([]byte(s)) {
+		if strings.Contains(s, "🧪") || strings.Contains(strings.ToLower(s), `\ud83e\uddea`) {
+			return privateBody
+		}
+		return s
+	}
+
+	// Group the fields by their containing message, including nested
+	// reply_to_message copies. Keep other updates byte for byte.
+	type message struct{ identified, marked bool }
+	type field struct {
+		parent   *message
+		from, to int
+	}
+	var stack []*message
+	var fields []field
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	for {
+		token, err := d.Token()
+		if err != nil {
+			break
+		}
+		switch token {
+		case json.Delim('{'):
+			stack = append(stack, &message{})
+		case json.Delim('}'):
+			stack = stack[:len(stack)-1]
+		case "message_id", "is_automatic_forward", "text", "caption", "entities", "caption_entities", "reply_markup":
+			const space = " \t\r\n"
+			rest := strings.TrimLeft(s[d.InputOffset():], space)
+			if !strings.HasPrefix(rest, ":") {
+				continue
+			}
+			m := stack[len(stack)-1]
+			start := len(s) - len(strings.TrimLeft(rest[1:], space))
+			var raw json.RawMessage
+			if d.Decode(&raw) != nil {
+				return privateBody
+			}
+			if token == "message_id" || token == "is_automatic_forward" {
+				m.identified = m.identified || token == "message_id" || string(raw) == "true"
+				continue
+			}
+			if token == "text" || token == "caption" {
+				var text string
+				if json.Unmarshal(raw, &text) == nil {
+					mark, _, _ := strings.Cut(text, "\n")
+					m.marked = m.marked || mark == messages.TestMark("en") || mark == messages.TestMark("ru")
+				}
+			}
+			fields = append(fields, field{m, start, int(d.InputOffset())})
+		}
+	}
+	var out strings.Builder
+	last := 0
+	for _, f := range fields {
+		if f.parent.identified && f.parent.marked {
+			out.WriteString(s[last:f.from])
+			out.WriteString(privateBody)
+			last = f.to
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 // Inspect decoded keys, chat types and actions in both webhook updates and
@@ -585,6 +663,32 @@ func DirectMask(ctx context.Context) func(*outbound.Record) {
 }
 
 const privateBody = `"[redacted]"`
+
+// WithEditor marks one interactive write of an unsaved draft. Its URL may
+// carry a message ID, its headers the operation key and either body may
+// include any part of the draft or a provider's echo of private data.
+func WithEditor(ctx context.Context, ids ...string) context.Context {
+	secrets := make([]logging.Secret, 0, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			secrets = append(secrets, logging.Secret(id))
+		}
+	}
+	return outbound.WithSingleAttempt(outbound.WithSecrets(ctx, secrets...), maskEditor)
+}
+
+func maskEditor(r *outbound.Record) {
+	if len(r.RequestBody) != 0 {
+		r.RequestBody = []byte(privateBody)
+	}
+	if len(r.ResponseBody) != 0 {
+		r.ResponseBody = []byte(privateBody)
+	}
+	r.RequestHeader, r.ResponseHeader = nil, nil
+	if r.Error != "" {
+		r.Error = redacted
+	}
+}
 
 // A press and a provider's reply can repeat private data in any field,
 // including malformed text and header names. Keep the protocol structure,
