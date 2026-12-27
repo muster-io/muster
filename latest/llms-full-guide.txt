@@ -110,6 +110,13 @@ The index of the documentation is https://muster-io.github.io/muster/latest/llms
 4. Check [Bridge capabilities](https://muster-io.github.io/muster/latest/messengers/write-a-bridge.md#render-the-structured-layout) and [Terraform and OpenTofu](https://muster-io.github.io/muster/latest/configure/message-profiles.md#terraform-and-opentofu) for clients you use.
 5. Finished when [new Alert Groups](https://muster-io.github.io/muster/latest/configure/message-profiles.md#verify-the-result-with-alerts) use the chosen profiles and the earlier Alert Group still uses its own heading and Thread.
 
+### Preview and test a draft
+
+1. [Choose a test Destination](https://muster-io.github.io/muster/latest/configure/message-profiles.md#choose-a-test-destination). Verify the actual address and use a dedicated chat.
+2. [Paste the Alertmanager JSON example](https://muster-io.github.io/muster/latest/configure/message-profiles.md#try-the-three-preview-sources). Select Reminder and [compare the exports](https://muster-io.github.io/muster/latest/configure/message-profiles.md#compare-the-two-exports) for both messages.
+3. [Send and edit a test](https://muster-io.github.io/muster/latest/configure/message-profiles.md#send-and-edit-a-test). [Recover a test session](https://muster-io.github.io/muster/latest/configure/message-profiles.md#recover-a-test-session) before deciding whether to repeat or replace.
+4. Finished when you have [reviewed cleanup](https://muster-io.github.io/muster/latest/configure/message-profiles.md#remove-known-test-messages) for each confirmed address. There is no automatic cleanup.
+
 ### Automate through the API
 
 1. [API](https://muster-io.github.io/muster/latest/reference/api.md): the conventions of the API and its tokens. Scripts send a Personal access token (`mstr_pat_`) or a Service account token (`mstr_sat_`) as a bearer token. [Sign-in](https://muster-io.github.io/muster/latest/sign-in/index.md#ways-to-sign-in) describes both.

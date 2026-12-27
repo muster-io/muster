@@ -131,9 +131,9 @@ The full text, one file per section of the document map; [`llms-full.txt`](https
 
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/latest/llms-full-home.txt): 3 pages, about 7470 tokens.
 - [Install](https://muster-io.github.io/muster/latest/llms-full-install.txt): 3 pages, about 38803 tokens.
-- [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 4 pages, about 22773 tokens.
+- [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 4 pages, about 25994 tokens.
 - [Integrations](https://muster-io.github.io/muster/latest/llms-full-integrations.txt): 3 pages, about 11363 tokens.
-- [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, about 75713 tokens.
+- [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, about 75887 tokens.
 - [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, about 15830 tokens.
 - [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, about 11445 tokens.
 - [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 17 pages, about 89644 tokens.

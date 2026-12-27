@@ -3799,6 +3799,13 @@ the envelope the test would post, as JSON in the item <code>message</code>.</p>
 <p>The <strong>Step-by-step test</strong> on the Destination page walks such a message through the life of an Alert Group, one step at
 a time, with every edit and Thread reply Quiet, and answers the Text commands written in the Thread of its message: see
 <a href="../../concepts/testing-a-destination/#step-by-step">Testing a Destination</a>.</p>
+<p>For a draft, follow <a href="../../configure/message-profiles/#preview-and-test-a-draft">Preview and test a draft</a>.
+The Editor test session leaves Broken unchanged even after a successful send or edit.
+Compare the exported JSON with <strong>Body</strong> and the optional <strong>Layout</strong>. A bridge can accept
+replies but lack <code>edit_thread_replies</code>. Review the
+duplicate risk before replacing one. An unknown address cannot be recovered from the body.
+For a known address a successful delete returns 204 even if the message was already gone.
+That result does not extend the session.</p>
 <h2 id="broken-destinations">Broken Destinations<a class="headerlink" href="#broken-destinations" title="Permanent link">&para;</a></h2>
 <p>A Bridge Destination becomes <strong>Broken</strong> when the bridge refuses it — it answers <code>forbidden</code>, for example because the
 bot was removed from the channel — with the bridge's text as the reason, or when the bridge keeps failing or does not
@@ -3808,8 +3815,9 @@ delivery as Not delivered and leaves the Destination healthy. When the bridge an
 Muster publishes the Alert Group again, once; an edit refused as <code>gone</code> with the <code>reason</code> <code>edit_window_closed</code> is not a
 deletion, but the end of the message's <a href="#edit-windows">edit window</a>.</p>
 <p>While a Destination is Broken, Muster tries again every 5 minutes: with the oldest waiting delivery, or, when nothing
-waits, with the Destination check, which posts nothing. The first success ends the Broken state, and so does a
-successful check or test message. See <a href="../../operations/runbooks/MusterDestinationBroken/">MusterDestinationBroken</a>.
+waits, with the Destination check, which posts nothing. A successful delivery or Destination check clears Broken.
+Of the tests above, only a successful <strong>Send test message</strong> or a successful first step of the
+<strong>Step-by-step test</strong> clears Broken. See <a href="../../operations/runbooks/MusterDestinationBroken/">MusterDestinationBroken</a>.
 A Bridge Connection whose bridge cannot be reached does not become Broken itself: its Destinations do, and its
 Connection check shows the cause.</p>
 <h2 id="account-links">Account links<a class="headerlink" href="#account-links" title="Permanent link">&para;</a></h2>

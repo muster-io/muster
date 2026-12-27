@@ -382,6 +382,14 @@ The **Step-by-step test** on the Destination page walks such a message through t
 a time, with every edit and Thread reply Quiet, and answers the Text commands written in the Thread of its message: see
 [Testing a Destination](../concepts/testing-a-destination.md#step-by-step).
 
+For a draft, follow [Preview and test a draft](../configure/message-profiles.md#preview-and-test-a-draft).
+The Editor test session leaves Broken unchanged even after a successful send or edit.
+Compare the exported JSON with **Body** and the optional **Layout**. A bridge can accept
+replies but lack `edit_thread_replies`. Review the
+duplicate risk before replacing one. An unknown address cannot be recovered from the body.
+For a known address a successful delete returns 204 even if the message was already gone.
+That result does not extend the session.
+
 ## Broken Destinations
 
 A Bridge Destination becomes **Broken** when the bridge refuses it — it answers `forbidden`, for example because the
@@ -393,8 +401,9 @@ Muster publishes the Alert Group again, once; an edit refused as `gone` with the
 deletion, but the end of the message's [edit window](#edit-windows).
 
 While a Destination is Broken, Muster tries again every 5 minutes: with the oldest waiting delivery, or, when nothing
-waits, with the Destination check, which posts nothing. The first success ends the Broken state, and so does a
-successful check or test message. See [MusterDestinationBroken](../operations/runbooks/MusterDestinationBroken.md).
+waits, with the Destination check, which posts nothing. A successful delivery or Destination check clears Broken.
+Of the tests above, only a successful **Send test message** or a successful first step of the
+**Step-by-step test** clears Broken. See [MusterDestinationBroken](../operations/runbooks/MusterDestinationBroken.md).
 A Bridge Connection whose bridge cannot be reached does not become Broken itself: its Destinations do, and its
 Connection check shows the cause.
 
