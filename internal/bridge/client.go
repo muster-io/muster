@@ -337,11 +337,19 @@ func (c *Client) postMessage(ctx context.Context, class outbound.Class, key stri
 // postEditorMessage always uses the operation's key, even on a bridge
 // without replay storage. Never reuse the ordinary delivery retry policy.
 func (c *Client) postEditorMessage(ctx context.Context, key string, in gen.MessageInput) delivery.Outcome {
+	return c.createEditorMessage(ctx, key, "", in)
+}
+
+func (c *Client) createEditorMessage(ctx context.Context, key, parent string, in any) delivery.Outcome {
 	if len(key) == 0 || len(key) > 255 || strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
 	}
-	ctx = requestlog.WithEditor(ctx, key)
-	res, r := c.do(ctx, outbound.ClassInteractive, "postMessage", http.MethodPost, "messages", idempotency(key), in, nil)
+	op, path := "postMessage", "messages"
+	if parent != "" {
+		op, path = "replyInThread", "messages/"+Segment(parent)+"/thread-replies"
+	}
+	ctx = requestlog.WithEditor(ctx, key, parent)
+	res, r := c.do(ctx, outbound.ClassInteractive, op, http.MethodPost, path, idempotency(key), in, nil)
 	if !r.OK() {
 		return r.Outcome()
 	}
@@ -353,7 +361,8 @@ func (c *Client) postEditorMessage(ctx context.Context, key string, in gen.Messa
 	}
 	if res.Status != http.StatusCreated || unmarshalExact(res.Body, &answer) != nil || answer.Truncated == nil ||
 		answer.Replayed == nil || *answer.Replayed || !validID(answer.MessageID) || utf8.RuneCountInString(answer.ThreadRef) > maxID ||
-		!c.editorAddress(answer.MessageID) || !c.editorAddress(answer.ThreadRef) {
+		!c.editorAddress(answer.MessageID) || !c.editorAddress(answer.ThreadRef) ||
+		parent != "" && (answer.ThreadRef == "" || answer.MessageID == parent) {
 		// A replay on a new operation key cannot prove which draft was posted.
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown}
 	}

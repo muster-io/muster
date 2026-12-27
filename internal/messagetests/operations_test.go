@@ -43,15 +43,15 @@ func digest(input string) []byte {
 	return sum[:]
 }
 
-func rootInput(key, intent string, generation, revision int64) rootRequest {
-	return rootRequest{key: key, intent: intent, generation: generation, revision: revision,
+func rootInput(key, intent string, generation, revision int64) slotRequest {
+	return slotRequest{slot: "root", key: key, intent: intent, generation: generation, revision: revision,
 		requestDigest: digest(key + intent), contentDigest: digest("text"), sourceAccess: []byte("{}")}
 }
 
 func TestMessageTestReplacement(t *testing.T) {
 	in := rootInput("new", "replace", 2, 5)
 	in.acknowledged, in.replaces = true, "mt0000000000aa"
-	op := dbgen.MessageTestOperation{PublicID: "MT0000000000AA", Intent: "update", State: "failed",
+	op := dbgen.MessageTestOperation{PublicID: "MT0000000000AA", Slot: "root", Intent: "update", State: "failed",
 		RootGeneration: 2, SlotRevision: 5, ContentDigest: in.contentDigest}
 	for reason, want := range map[string]bool{
 		"gone": true, "unsupported": true, "edit_window_closed": true, "access_denied": false,
@@ -66,12 +66,13 @@ func TestMessageTestReplacement(t *testing.T) {
 	if !in.confirms(op) {
 		t.Fatal("missing explicit replacement after unknown")
 	}
-	for _, change := range []func(*rootRequest){
-		func(r *rootRequest) { r.acknowledged = false },
-		func(r *rootRequest) { r.replaces = "MT0000000000AB" },
-		func(r *rootRequest) { r.generation++ },
-		func(r *rootRequest) { r.revision++ },
-		func(r *rootRequest) { r.contentDigest = digest("different") },
+	for _, change := range []func(*slotRequest){
+		func(r *slotRequest) { r.acknowledged = false },
+		func(r *slotRequest) { r.replaces = "MT0000000000AB" },
+		func(r *slotRequest) { r.slot = "resolved" },
+		func(r *slotRequest) { r.generation++ },
+		func(r *slotRequest) { r.revision++ },
+		func(r *slotRequest) { r.contentDigest = digest("different") },
 	} {
 		modified := in
 		change(&modified)
@@ -173,12 +174,12 @@ func TestMessageTestRootStorage(t *testing.T) {
 	s := f.svc
 	org, now := s.OrgID, s.Business.Now()
 	session := dbgen.MessageTestSession{OrgID: org, ID: 2, PublicID: "MS0000000000AA", LastActivityAt: now}
-	op := dbgen.MessageTestOperation{ID: 3, OrgID: org, SessionID: session.ID, State: "accepted"}
+	op := dbgen.MessageTestOperation{ID: 3, OrgID: org, SessionID: session.ID, Slot: "root", State: "accepted"}
 	post := dbgen.MessageTestPost{ID: 4, Revision: 1, RemovalState: "pending"}
 	tx := &operationTx{rows: map[string]any{
 		"LockMessageTestSession": session, "MessageTestSlotBusy": flag{}, "UncertainMessageTestPublication": flag{},
 		"AcceptMessageTestOperation": op, "CurrentMessageTestPost": post, "ConfirmMessageTestRoot": session,
-		"RecordMessageTestRoot": post, "RecordMessageTestRootEdit": post,
+		"RecordMessageTestPost": post, "RecordMessageTestEdit": post,
 	}}
 	q := dbgen.New(tx)
 	if _, err := s.lockSession(ctx, q, f.req, session.PublicID); err != nil {
@@ -187,9 +188,9 @@ func TestMessageTestRootStorage(t *testing.T) {
 	if _, err := s.lockSession(ctx, q, f.req, "foreign"); !errors.Is(err, ErrSession) {
 		t.Fatalf("invalid reference: %v", err)
 	}
-	check := func(in rootRequest, added bool, want error) {
+	check := func(in slotRequest, added bool, want error) {
 		t.Helper()
-		got, created, err := s.acceptRoot(ctx, q, session, in)
+		got, created, err := s.acceptOperation(ctx, q, session, in)
 		if !errors.Is(err, want) || created != added || err == nil && got.ID != op.ID {
 			t.Fatalf("%s: id=%d new=%t, %v, want new=%t, %v", in.intent, got.ID, created, err, added, want)
 		}
@@ -229,7 +230,7 @@ func TestMessageTestRootStorage(t *testing.T) {
 	tx.fail = "LatestMessageTestOperation"
 	check(replace, false, errQuery)
 	tx.fail = ""
-	last := dbgen.MessageTestOperation{ID: 9, State: "unknown", PublicID: "MT0000000000AA",
+	last := dbgen.MessageTestOperation{ID: 9, Slot: "root", State: "unknown", PublicID: "MT0000000000AA",
 		ContentDigest: replace.contentDigest, RootGeneration: 1, SlotRevision: 1}
 	replace.replaces, replace.acknowledged = last.PublicID, true
 	tx.rows["LatestMessageTestOperation"] = last
@@ -245,7 +246,7 @@ func TestMessageTestRootStorage(t *testing.T) {
 			t.Fatalf("%s: id=%d, %v", op.Intent, id, err)
 		}
 	}
-	for _, failure := range []string{"ConfirmMessageTestRoot", "RetireMessageTestGeneration", "RecordMessageTestRoot"} {
+	for _, failure := range []string{"ConfirmMessageTestRoot", "RetireMessageTestGeneration", "RecordMessageTestPost"} {
 		tx.fail = failure
 		if _, err := recordRoot(ctx, q, op, post, now); !errors.Is(err, errQuery) {
 			t.Fatalf("%s: %v", tx.fail, err)
@@ -437,11 +438,12 @@ func TestEditorRootAdapters(t *testing.T) {
 	}
 }
 
-// Mirror a single slot for the service tests. PostgreSQL integration tests
+// Mirror a root and one reply for the service tests. PostgreSQL integration tests
 // cover uniqueness, row locks, lease races and deferred commit failures.
 type editorRows struct {
 	session dbgen.MessageTestSession
 	post    dbgen.MessageTestPost
+	reply   dbgen.MessageTestPost
 	op      dbgen.MessageTestOperation
 	audits  int
 }
@@ -484,7 +486,11 @@ func (tx *editorTx) Exec(_ context.Context, sql string, args ...any) (pgconn.Com
 			}
 		}
 		tx.audits++
-	case "RetireMessageTestGeneration", "lock_timeout":
+	case "ConfirmMessageTestReply":
+		tx.session.LastActivityAt = args[0].(time.Time)
+	case "SetMessageTestThreadRef":
+		tx.post.ThreadRef = text(args[0].(string))
+	case "RetireMessageTestGeneration", "RetireMessageTestReply", "BindMessageTestDiscussionCopies", "lock_timeout":
 	case "PruneMessageTestSessions":
 		tx.session, tx.op = dbgen.MessageTestSession{}, dbgen.MessageTestOperation{}
 	default:
@@ -509,6 +515,8 @@ func (r *editorList) Scan(out ...any) error {
 
 func (tx *editorTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	switch strings.Fields(sql)[2] {
+	case "ListMessageTestReplyOperations", "ListMessageTestReplySources":
+		return &editorList{}, nil
 	case "ListLiveReplicas":
 		return &replicaRows{all: []keydb.Replica{{ReplicaID: "one", MessageProfilePhase: keyring.MessageProfilePhase}}}, nil
 	case "LockIdleMessageTestSessions":
@@ -591,14 +599,30 @@ func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row 
 		tx.session.RootRevision++
 		tx.session.SourceAccess, tx.session.LastActivityAt = a[1].([]byte), a[2].(time.Time)
 		return row{tx.session}
-	case "RecordMessageTestRoot":
-		tx.post = dbgen.MessageTestPost{ID: tx.post.ID + 1, Revision: a[3].(int64), MessageID: a[4].(string),
-			PublishedAt: a[6].(time.Time), RemovalState: "pending"}
-		return row{tx.post}
-	case "RecordMessageTestRootEdit":
+	case "RecordMessageTestPost":
+		post := dbgen.MessageTestPost{ID: tx.post.ID + 1, Slot: a[3].(string), Revision: a[4].(int64),
+			InDiscussion: a[5].(bool), MessageID: a[6].(string), ThreadRef: a[7].(pgtype.Text),
+			PublishedAt: a[8].(time.Time), RemovalState: "pending"}
+		if post.Slot == "root" {
+			tx.post = post
+		} else {
+			tx.reply = post
+		}
+		return row{post}
+	case "RecordMessageTestEdit":
+		if a[3] != "root" {
+			tx.reply.Revision++
+			return row{tx.reply}
+		}
 		tx.post.Revision++
 		return row{tx.post}
 	case "CurrentMessageTestPost":
+		if a[2] != "root" {
+			if tx.reply.ID == 0 || tx.reply.Slot != a[2] {
+				return row{}
+			}
+			return row{tx.reply}
+		}
 		return row{tx.post}
 	case "FinishMessageTestOperation":
 		tx.op.State, tx.op.Reason = a[0].(string), a[1].(string)
@@ -677,7 +701,7 @@ func newEditor(t *testing.T) (*fixture, *editorPool, Session) {
 }
 
 func rootOperation(key, intent string, generation, revision int64) Input {
-	return Input{Key: key, Intent: intent, Generation: generation, Revision: revision,
+	return Input{Key: key, Intent: intent, Slot: "root", Generation: generation, Revision: revision,
 		RequestDigest: sha256.Sum256([]byte(key + intent)), ContentDigest: sha256.Sum256([]byte("Synthetic"))}
 }
 
@@ -855,6 +879,7 @@ func TestEditorOutcomeReasons(t *testing.T) {
 		reason string
 	}{
 		{delivery.OutcomeGone, 404, "gone"},
+		{delivery.OutcomeThreadLost, 400, "gone"},
 		{delivery.OutcomeEditWindowClosed, 400, "edit_window_closed"},
 		{delivery.OutcomeRetryAfter, 429, "rate_limited"},
 		{delivery.OutcomeTransient, 503, "unavailable"},

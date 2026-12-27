@@ -2904,13 +2904,67 @@ func (e MessageTestOperationState) Valid() bool {
 
 // Defines values for MessageTestSlot.
 const (
-	MessageTestSlotRoot MessageTestSlot = "root"
+	MessageTestSlotAckTimeout         MessageTestSlot = "ack_timeout"
+	MessageTestSlotAlertReplaced      MessageTestSlot = "alert_replaced"
+	MessageTestSlotAlertsAdded        MessageTestSlot = "alerts_added"
+	MessageTestSlotAttached           MessageTestSlot = "attached"
+	MessageTestSlotAutoUnacknowledged MessageTestSlot = "auto_unacknowledged"
+	MessageTestSlotDetached           MessageTestSlot = "detached"
+	MessageTestSlotMaintenanceEnded   MessageTestSlot = "maintenance_ended"
+	MessageTestSlotNoticesMissed      MessageTestSlot = "notices_missed"
+	MessageTestSlotPaged              MessageTestSlot = "paged"
+	MessageTestSlotReminder           MessageTestSlot = "reminder"
+	MessageTestSlotReopened           MessageTestSlot = "reopened"
+	MessageTestSlotRepublication      MessageTestSlot = "republication"
+	MessageTestSlotResolved           MessageTestSlot = "resolved"
+	MessageTestSlotRoot               MessageTestSlot = "root"
+	MessageTestSlotSnoozeEnded        MessageTestSlot = "snooze_ended"
+	MessageTestSlotTakeover           MessageTestSlot = "takeover"
+	MessageTestSlotUnacknowledged     MessageTestSlot = "unacknowledged"
+	MessageTestSlotUnclaimed          MessageTestSlot = "unclaimed"
+	MessageTestSlotUrgencyRaised      MessageTestSlot = "urgency_raised"
 )
 
 // Valid indicates whether the value is a known member of the MessageTestSlot enum.
 func (e MessageTestSlot) Valid() bool {
 	switch e {
+	case MessageTestSlotAckTimeout:
+		return true
+	case MessageTestSlotAlertReplaced:
+		return true
+	case MessageTestSlotAlertsAdded:
+		return true
+	case MessageTestSlotAttached:
+		return true
+	case MessageTestSlotAutoUnacknowledged:
+		return true
+	case MessageTestSlotDetached:
+		return true
+	case MessageTestSlotMaintenanceEnded:
+		return true
+	case MessageTestSlotNoticesMissed:
+		return true
+	case MessageTestSlotPaged:
+		return true
+	case MessageTestSlotReminder:
+		return true
+	case MessageTestSlotReopened:
+		return true
+	case MessageTestSlotRepublication:
+		return true
+	case MessageTestSlotResolved:
+		return true
 	case MessageTestSlotRoot:
+		return true
+	case MessageTestSlotSnoozeEnded:
+		return true
+	case MessageTestSlotTakeover:
+		return true
+	case MessageTestSlotUnacknowledged:
+		return true
+	case MessageTestSlotUnclaimed:
+		return true
+	case MessageTestSlotUrgencyRaised:
 		return true
 	default:
 		return false
@@ -10384,7 +10438,9 @@ type MessageTestOperation struct {
 	// SessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	SessionId PublicId `json:"session_id"`
 
-	// Slot The Root message of this session.
+	// Slot The Root message or one PreviewThreadEvent under the current Root message. For a reply
+	// this value must equal draft.simulation.event. Choosing root sends only the Root message
+	// even if the draft also previews a reply.
 	Slot MessageTestSlot `json:"slot"`
 
 	// SlotRevision Revision committed on success or the expected slot revision otherwise.
@@ -10408,7 +10464,9 @@ type MessageTestOperationInput struct {
 	// AcknowledgeDuplicate Required true for replace after accepting the risk that an earlier message may remain.
 	AcknowledgeDuplicate *bool `json:"acknowledge_duplicate,omitempty"`
 
-	// Draft The draft and source to render now. The channel and any explicit Destination must match this session.
+	// Draft The draft and source to render now. The channel and any explicit Destination must
+	// match this session. A reply uses only the selected reply of an explicit preview
+	// with source and simulation.event. Never supply messenger IDs or Thread references.
 	Draft MessageProfileDraft `json:"draft"`
 
 	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
@@ -10423,13 +10481,18 @@ type MessageTestOperationInput struct {
 	// ReplacesOperationId Required only for replace. The failed or unknown MT operation for this exact slot and draft.
 	ReplacesOperationId *PublicId `json:"replaces_operation_id,omitempty"`
 
-	// RootGeneration The expected generation from getMessageTestSession. Supply zero for the first publication.
+	// RootGeneration The expected generation from getMessageTestSession. Supply zero for the first root.
+	// A reply requires the current positive generation. Editing a root keeps its generation.
 	RootGeneration int64 `json:"root_generation"`
 
-	// Slot The Root message of this session.
+	// Slot The Root message or one PreviewThreadEvent under the current Root message. For a reply
+	// this value must equal draft.simulation.event. Choosing root sends only the Root message
+	// even if the draft also previews a reply.
 	Slot MessageTestSlot `json:"slot"`
 
-	// SlotRevision The expected root_revision for the root slot. Supply zero for an empty slot.
+	// SlotRevision The session's root_revision for root, or slot_revision from the matching entry in
+	// reply_operations for an event. Supply zero for an empty slot. Revision zero does not
+	// authorize a new create after an unknown publication.
 	SlotRevision int64 `json:"slot_revision"`
 }
 
@@ -10443,15 +10506,21 @@ type MessageTestSession struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
-	// KnownMessageCount Current and earlier confirmed test messages still known to this session.
+	// KnownMessageCount Current and earlier confirmed editor sends still known to this session. A Telegram
+	// discussion copy is a separate address for cleanup and adds no second send.
 	KnownMessageCount int64 `json:"known_message_count"`
 
 	// LastActivityAt Opening or the most recent newly confirmed success, on the business clock.
 	LastActivityAt time.Time `json:"last_activity_at"`
 
-	// LastOperation The most recently accepted operation, if any.
+	// LastOperation The most recently accepted root operation, if any.
 	LastOperation    *MessageTestOperation `json:"last_operation,omitempty"`
 	RemainingSeconds int64                 `json:"remaining_seconds"`
+
+	// ReplyOperations The last operation in each attempted event slot of the current root generation,
+	// ordered by slot. An unattempted slot has revision zero. A failed or unknown attempt
+	// keeps the previous revision, even when that revision is zero. Omitted when empty.
+	ReplyOperations *[]MessageTestOperation `json:"reply_operations,omitempty"`
 
 	// RootGeneration Zero initially. Publishing a new Root message advances the generation.
 	RootGeneration int64 `json:"root_generation"`
@@ -10479,7 +10548,9 @@ type MessageTestSessionInput struct {
 	EditorId MessageTestEditorId `json:"editor_id"`
 }
 
-// MessageTestSlot The Root message of this session.
+// MessageTestSlot The Root message or one PreviewThreadEvent under the current Root message. For a reply
+// this value must equal draft.simulation.event. Choosing root sends only the Root message
+// even if the draft also previews a reply.
 type MessageTestSlot string
 
 // MessageTestTarget defines model for MessageTestTarget.
@@ -20545,21 +20616,31 @@ type ClientInterface interface {
 	// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
 	CreateMessageTestSession(ctx context.Context, body CreateMessageTestSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// GetMessageTestSession Read the active editor's target and current slot
+	// GetMessageTestSession Read the active editor's target, Root message and current reply slots
 	//
 	// Repeat the source and target access checks of createMessageTestSession, including the
 	// actual binding and current token scopes. A foreign, missing or expired session returns 404.
+	// Read the latest root operation and the latest operation per attempted Thread event of
+	// the current generation. The server can associate a verified Telegram discussion copy
+	// with an already confirmed channel post. This does not change a message slot.
 	// Reading or restoring a session never renews it or triggers a messenger write.
 	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 	GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateMessageTestOperationWithBody Send or update a test Root message
+	// CreateMessageTestOperationWithBody Send or update a test Root message or Thread reply
 	//
 	// Requires the active owner, editor, target and all rights to the supplied draft and
 	// source as in createMessageTestSession. The server chooses the address. It rechecks
 	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+	// Missing or mismatched event selection returns 422. A reply without a confirmed root
+	// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+	// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+	// A root change excludes all reply operations. Different events have independent revisions.
+	// Bridge reply creations under one root share the last confirmed Thread reference. Another
+	// creation during a pending creation returns 409 message_test_slot_conflict.
 	// A key is unique in this session. An identical request returns the recorded state.
 	// A changed input under that key, a busy or stale slot or an invalid replacement
 	// returns 409. Accepted work may be started once by an authorized request. A started
@@ -20573,11 +20654,18 @@ type ClientInterface interface {
 	// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
 	CreateMessageTestOperationWithBody(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// CreateMessageTestOperation Send or update a test Root message
+	// CreateMessageTestOperation Send or update a test Root message or Thread reply
 	//
 	// Requires the active owner, editor, target and all rights to the supplied draft and
 	// source as in createMessageTestSession. The server chooses the address. It rechecks
 	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+	// Missing or mismatched event selection returns 422. A reply without a confirmed root
+	// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+	// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+	// A root change excludes all reply operations. Different events have independent revisions.
+	// Bridge reply creations under one root share the last confirmed Thread reference. Another
+	// creation during a pending creation returns 409 message_test_slot_conflict.
 	// A key is unique in this session. An identical request returns the recorded state.
 	// A changed input under that key, a busy or stale slot or an invalid replacement
 	// returns 409. Accepted work may be started once by an authorized request. A started
@@ -20596,6 +20684,7 @@ type ClientInterface interface {
 	// Check the active session, owner, editor, actual target and source permissions again.
 	// An unknown operation ID, a different owner or an expired session returns 404.
 	// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+	// A previous generation's reply can be read but no longer offers a replacement.
 	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
@@ -25207,10 +25296,13 @@ func (c *Client) CreateMessageTestSession(ctx context.Context, body CreateMessag
 	return c.Client.Do(req)
 }
 
-// GetMessageTestSession Read the active editor's target and current slot
+// GetMessageTestSession Read the active editor's target, Root message and current reply slots
 //
 // Repeat the source and target access checks of createMessageTestSession, including the
 // actual binding and current token scopes. A foreign, missing or expired session returns 404.
+// Read the latest root operation and the latest operation per attempted Thread event of
+// the current generation. The server can associate a verified Telegram discussion copy
+// with an already confirmed channel post. This does not change a message slot.
 // Reading or restoring a session never renews it or triggers a messenger write.
 // A stale source revision returns 412 even when the messenger target is unchanged.
 //
@@ -25227,11 +25319,18 @@ func (c *Client) GetMessageTestSession(ctx context.Context, sessionId MessageTes
 	return c.Client.Do(req)
 }
 
-// CreateMessageTestOperationWithBody Send or update a test Root message
+// CreateMessageTestOperationWithBody Send or update a test Root message or Thread reply
 //
 // Requires the active owner, editor, target and all rights to the supplied draft and
 // source as in createMessageTestSession. The server chooses the address. It rechecks
 // permissions, binding, slot, expiry and operation support after limiter waits.
+// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+// Missing or mismatched event selection returns 422. A reply without a confirmed root
+// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+// A root change excludes all reply operations. Different events have independent revisions.
+// Bridge reply creations under one root share the last confirmed Thread reference. Another
+// creation during a pending creation returns 409 message_test_slot_conflict.
 // A key is unique in this session. An identical request returns the recorded state.
 // A changed input under that key, a busy or stale slot or an invalid replacement
 // returns 409. Accepted work may be started once by an authorized request. A started
@@ -25255,11 +25354,18 @@ func (c *Client) CreateMessageTestOperationWithBody(ctx context.Context, session
 	return c.Client.Do(req)
 }
 
-// CreateMessageTestOperation Send or update a test Root message
+// CreateMessageTestOperation Send or update a test Root message or Thread reply
 //
 // Requires the active owner, editor, target and all rights to the supplied draft and
 // source as in createMessageTestSession. The server chooses the address. It rechecks
 // permissions, binding, slot, expiry and operation support after limiter waits.
+// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+// Missing or mismatched event selection returns 422. A reply without a confirmed root
+// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+// A root change excludes all reply operations. Different events have independent revisions.
+// Bridge reply creations under one root share the last confirmed Thread reference. Another
+// creation during a pending creation returns 409 message_test_slot_conflict.
 // A key is unique in this session. An identical request returns the recorded state.
 // A changed input under that key, a busy or stale slot or an invalid replacement
 // returns 409. Accepted work may be started once by an authorized request. A started
@@ -25288,6 +25394,7 @@ func (c *Client) CreateMessageTestOperation(ctx context.Context, sessionId Messa
 // Check the active session, owner, editor, actual target and source permissions again.
 // An unknown operation ID, a different owner or an expired session returns 404.
 // An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+// A previous generation's reply can be read but no longer offers a replacement.
 // A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
@@ -41285,10 +41392,13 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /message-test-sessions (the `CreateMessageTestSession` operationId).
 	CreateMessageTestSessionWithResponse(ctx context.Context, body CreateMessageTestSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageTestSessionResponse, error)
 
-	// GetMessageTestSessionWithResponse Read the active editor's target and current slot
+	// GetMessageTestSessionWithResponse Read the active editor's target, Root message and current reply slots
 	//
 	// Repeat the source and target access checks of createMessageTestSession, including the
 	// actual binding and current token scopes. A foreign, missing or expired session returns 404.
+	// Read the latest root operation and the latest operation per attempted Thread event of
+	// the current generation. The server can associate a verified Telegram discussion copy
+	// with an already confirmed channel post. This does not change a message slot.
 	// Reading or restoring a session never renews it or triggers a messenger write.
 	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
@@ -41297,11 +41407,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 	GetMessageTestSessionWithResponse(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*GetMessageTestSessionResponse, error)
 
-	// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message
+	// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message or Thread reply
 	//
 	// Requires the active owner, editor, target and all rights to the supplied draft and
 	// source as in createMessageTestSession. The server chooses the address. It rechecks
 	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+	// Missing or mismatched event selection returns 422. A reply without a confirmed root
+	// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+	// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+	// A root change excludes all reply operations. Different events have independent revisions.
+	// Bridge reply creations under one root share the last confirmed Thread reference. Another
+	// creation during a pending creation returns 409 message_test_slot_conflict.
 	// A key is unique in this session. An identical request returns the recorded state.
 	// A changed input under that key, a busy or stale slot or an invalid replacement
 	// returns 409. Accepted work may be started once by an authorized request. A started
@@ -41315,11 +41432,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /message-test-sessions/{session_id}/operations (the `CreateMessageTestOperation` operationId).
 	CreateMessageTestOperationWithBodyWithResponse(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageTestOperationResponse, error)
 
-	// CreateMessageTestOperationWithResponse Send or update a test Root message
+	// CreateMessageTestOperationWithResponse Send or update a test Root message or Thread reply
 	//
 	// Requires the active owner, editor, target and all rights to the supplied draft and
 	// source as in createMessageTestSession. The server chooses the address. It rechecks
 	// permissions, binding, slot, expiry and operation support after limiter waits.
+	// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+	// Missing or mismatched event selection returns 422. A reply without a confirmed root
+	// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+	// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+	// A root change excludes all reply operations. Different events have independent revisions.
+	// Bridge reply creations under one root share the last confirmed Thread reference. Another
+	// creation during a pending creation returns 409 message_test_slot_conflict.
 	// A key is unique in this session. An identical request returns the recorded state.
 	// A changed input under that key, a busy or stale slot or an invalid replacement
 	// returns 409. Accepted work may be started once by an authorized request. A started
@@ -41338,6 +41462,7 @@ type ClientWithResponsesInterface interface {
 	// Check the active session, owner, editor, actual target and source permissions again.
 	// An unknown operation ID, a different owner or an expired session returns 404.
 	// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+	// A previous generation's reply can be read but no longer offers a replacement.
 	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -65485,10 +65610,13 @@ func (c *ClientWithResponses) CreateMessageTestSessionWithResponse(ctx context.C
 	return ParseCreateMessageTestSessionResponse(rsp)
 }
 
-// GetMessageTestSessionWithResponse Read the active editor's target and current slot
+// GetMessageTestSessionWithResponse Read the active editor's target, Root message and current reply slots
 //
 // Repeat the source and target access checks of createMessageTestSession, including the
 // actual binding and current token scopes. A foreign, missing or expired session returns 404.
+// Read the latest root operation and the latest operation per attempted Thread event of
+// the current generation. The server can associate a verified Telegram discussion copy
+// with an already confirmed channel post. This does not change a message slot.
 // Reading or restoring a session never renews it or triggers a messenger write.
 // A stale source revision returns 412 even when the messenger target is unchanged.
 //
@@ -65503,11 +65631,18 @@ func (c *ClientWithResponses) GetMessageTestSessionWithResponse(ctx context.Cont
 	return ParseGetMessageTestSessionResponse(rsp)
 }
 
-// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message
+// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message or Thread reply
 //
 // Requires the active owner, editor, target and all rights to the supplied draft and
 // source as in createMessageTestSession. The server chooses the address. It rechecks
 // permissions, binding, slot, expiry and operation support after limiter waits.
+// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+// Missing or mismatched event selection returns 422. A reply without a confirmed root
+// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+// A root change excludes all reply operations. Different events have independent revisions.
+// Bridge reply creations under one root share the last confirmed Thread reference. Another
+// creation during a pending creation returns 409 message_test_slot_conflict.
 // A key is unique in this session. An identical request returns the recorded state.
 // A changed input under that key, a busy or stale slot or an invalid replacement
 // returns 409. Accepted work may be started once by an authorized request. A started
@@ -65527,11 +65662,18 @@ func (c *ClientWithResponses) CreateMessageTestOperationWithBodyWithResponse(ctx
 	return ParseCreateMessageTestOperationResponse(rsp)
 }
 
-// CreateMessageTestOperationWithResponse Send or update a test Root message
+// CreateMessageTestOperationWithResponse Send or update a test Root message or Thread reply
 //
 // Requires the active owner, editor, target and all rights to the supplied draft and
 // source as in createMessageTestSession. The server chooses the address. It rechecks
 // permissions, binding, slot, expiry and operation support after limiter waits.
+// For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+// Missing or mismatched event selection returns 422. A reply without a confirmed root
+// returns 409 message_test_root_required. A missing verified Telegram discussion copy
+// returns 409 message_test_thread_unavailable. A reply never becomes a root.
+// A root change excludes all reply operations. Different events have independent revisions.
+// Bridge reply creations under one root share the last confirmed Thread reference. Another
+// creation during a pending creation returns 409 message_test_slot_conflict.
 // A key is unique in this session. An identical request returns the recorded state.
 // A changed input under that key, a busy or stale slot or an invalid replacement
 // returns 409. Accepted work may be started once by an authorized request. A started
@@ -65556,6 +65698,7 @@ func (c *ClientWithResponses) CreateMessageTestOperationWithResponse(ctx context
 // Check the active session, owner, editor, actual target and source permissions again.
 // An unknown operation ID, a different owner or an expired session returns 404.
 // An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+// A previous generation's reply can be read but no longer offers a replacement.
 // A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Returns a wrapper object for the known response body format(s).

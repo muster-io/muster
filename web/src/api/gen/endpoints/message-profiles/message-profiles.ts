@@ -986,9 +986,12 @@ export const useCreateMessageTestSession = <TError = BadRequestResponse | Unauth
 /**
  * Repeat the source and target access checks of createMessageTestSession, including the
  * actual binding and current token scopes. A foreign, missing or expired session returns 404.
+ * Read the latest root operation and the latest operation per attempted Thread event of
+ * the current generation. The server can associate a verified Telegram discussion copy
+ * with an already confirmed channel post. This does not change a message slot.
  * Reading or restoring a session never renews it or triggers a messenger write.
  * A stale source revision returns 412 even when the messenger target is unchanged.
- * @summary Read the active editor's target and current slot
+ * @summary Read the active editor's target, Root message and current reply slots
  */
 export const getMessageTestSession = async (sessionId: string,
     params: GetMessageTestSessionParams, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestSession> => {
@@ -1065,7 +1068,7 @@ export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMe
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Read the active editor's target and current slot
+ * @summary Read the active editor's target, Root message and current reply slots
  */
 
 export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMessageTestSession>>, TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse>(
@@ -1098,6 +1101,13 @@ export const getCreateMessageTestOperationUrl = (sessionId: string,) => {
  * Requires the active owner, editor, target and all rights to the supplied draft and
  * source as in createMessageTestSession. The server chooses the address. It rechecks
  * permissions, binding, slot, expiry and operation support after limiter waits.
+ * For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+ * Missing or mismatched event selection returns 422. A reply without a confirmed root
+ * returns 409 message_test_root_required. A missing verified Telegram discussion copy
+ * returns 409 message_test_thread_unavailable. A reply never becomes a root.
+ * A root change excludes all reply operations. Different events have independent revisions.
+ * Bridge reply creations under one root share the last confirmed Thread reference. Another
+ * creation during a pending creation returns 409 message_test_slot_conflict.
  * A key is unique in this session. An identical request returns the recorded state.
  * A changed input under that key, a busy or stale slot or an invalid replacement
  * returns 409. Accepted work may be started once by an authorized request. A started
@@ -1105,7 +1115,7 @@ export const getCreateMessageTestOperationUrl = (sessionId: string,) => {
  * replacement for an eligible failed or unknown operation. Cancel by making no request.
  * Editor tests leave Broken, live messages, delivery counts and commands unchanged.
  * Field errors in the supplied draft use JSON pointers under /draft.
- * @summary Send or update a test Root message
+ * @summary Send or update a test Root message or Thread reply
  */
 export const createMessageTestOperation = async (sessionId: string,
     messageTestOperationInput: MessageTestOperationInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestOperation> => {
@@ -1172,7 +1182,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateMessageTestOperationMutationVariables = {sessionId: string;data: MessageTestOperationInput}
 
     /**
- * @summary Send or update a test Root message
+ * @summary Send or update a test Root message or Thread reply
  */
 export const useCreateMessageTestOperation = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageTestOperation>>, TError,CreateMessageTestOperationMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
@@ -1205,6 +1215,7 @@ export const useCreateMessageTestOperation = <TError = BadRequestResponse | Unau
  * Check the active session, owner, editor, actual target and source permissions again.
  * An unknown operation ID, a different owner or an expired session returns 404.
  * An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+ * A previous generation's reply can be read but no longer offers a replacement.
  * A stale source revision returns 412 even when the messenger target is unchanged.
  * @summary Read the recorded outcome of one editor operation
  */

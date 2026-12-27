@@ -931,6 +931,14 @@ func TestRepliesToCopyAreComments(t *testing.T) {
 			t.Fatalf("subscriber notified in the group: %+v", n)
 		}
 	}
+	// Editing a comment preserves its Thread in storage and in the answer.
+	id := sent.MessageID
+	s, a = bot(t, base, "editMessageText", fmt.Sprintf(`{"chat_id":-1001000000002,"message_id":%d,"text":"edited"}`, id))
+	sent.MessageID, sent.MessageThreadID = 0, 0
+	if err := json.Unmarshal(a.Result, &sent); err != nil || s != http.StatusOK || sent.MessageID != id ||
+		sent.MessageThreadID != cp.ID || f.Messages(faketelegram.GroupID)[1].MessageThreadID != cp.ID {
+		t.Fatalf("edit in the Thread = %d %+v, %v", s, a, err)
+	}
 	// A reply to the reply stays in the Thread.
 	_, a = bot(t, base, "sendMessage", fmt.Sprintf(`{"chat_id":-1001000000002,"text":"next",
 		"reply_parameters":{"message_id":%d}}`, sent.MessageID))

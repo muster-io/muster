@@ -797,7 +797,7 @@ func (c *chats) edit(token string, p params, others []string) (func(http.Respons
 	m.Edits = append(m.Edits, Edit{By: bot, Date: now.Unix(), Text: body.text, ParseMode: body.parseMode,
 		ReplyMarkup: body.markup})
 	answer := sentMessage{MessageID: m.ID, Date: m.Date, EditDate: now.Unix(), Chat: *ch, Text: body.text,
-		ReplyMarkup: m.ReplyMarkup}
+		ReplyMarkup: m.ReplyMarkup, MessageThreadID: m.MessageThreadID}
 	return func(w http.ResponseWriter) { writeOK(w, answer) }, c.editCopy(ch, m, now, others)
 }
 

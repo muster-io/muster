@@ -102,6 +102,8 @@ func PublishOp(a Adapter, m Message) Op { return publishOp{adapter: a, message: 
 type Editor interface {
 	PublishEditorRoot(context.Context, EditorRoot) Outcome
 	UpdateEditorRoot(context.Context, string, EditorRoot) Outcome
+	PublishEditorReply(context.Context, EditorReply) Outcome
+	UpdateEditorReply(context.Context, string, EditorReply) Outcome
 }
 
 // EditorRoot is the rendered draft and its checked address. Key is the
@@ -110,6 +112,14 @@ type EditorRoot struct {
 	Message            Message
 	ChatID, BotID, Key string
 	Version, PublicURL string
+}
+
+// EditorReply carries the confirmed publication and the exact Thread
+// reference. Telegram alone addresses a different chat. Bridge may
+// return its first reference on publication of the first reply.
+type EditorReply struct {
+	EditorRoot
+	ParentID, ThreadRef, DiscussionChatID string
 }
 
 type editorRootOp struct {
@@ -153,10 +163,62 @@ func (o editorRootOp) call(ctx context.Context, _ Call) Outcome {
 	} else {
 		out = o.editor.PublishEditorRoot(ctx, o.root)
 	}
+	return editorOutcome(out, o.id)
+}
+
+type editorReplyOp struct {
+	editor Editor
+	reply  EditorReply
+	edit   bool
+	id     string
+}
+
+// PublishEditorReplyOp sends only to the confirmed Thread.
+func PublishEditorReplyOp(editor Editor, reply EditorReply) Op {
+	return editorReplyOp{editor: editor, reply: reply}
+}
+
+// UpdateEditorReplyOp edits the recorded reply, never its parent.
+func UpdateEditorReplyOp(editor Editor, id string, reply EditorReply) Op {
+	return editorReplyOp{editor: editor, reply: reply, edit: true, id: id}
+}
+
+// The immediate parent is the automatic copy when addressing the
+// discussion chat. Its local ID can equal the separate channel post ID.
+func (r EditorReply) parentInChat() string {
+	if r.DiscussionChatID != "" {
+		return r.ThreadRef
+	}
+	return r.ParentID
+}
+
+func (o editorReplyOp) call(ctx context.Context, _ Call) Outcome {
+	r := o.reply
+	m := r.Message
+	if r.ChatID == "" || r.ParentID == "" || r.ChatID == r.DiscussionChatID ||
+		o.edit && (o.id == "" || r.ThreadRef == "" || o.id == r.parentInChat()) ||
+		m.Kind != messages.KindReply || len(m.Blocks) == 0 || m.Blocks[0].Kind != "thread_event" ||
+		!messages.ThreadSupported(m.Blocks[0].Source) {
+		return Outcome{Kind: OutcomeFatal, NotSent: true}
+	}
+	r.Message = EditorMessage(m)
+	var out Outcome
+	if o.edit {
+		out = o.editor.UpdateEditorReply(ctx, o.id, r)
+	} else {
+		out = o.editor.PublishEditorReply(ctx, r)
+	}
+	if out.Kind == OutcomeOK && (out.ThreadRef == "" || o.edit && out.ThreadRef != r.ThreadRef || out.MessageID == r.parentInChat()) {
+		out.Kind = OutcomeUnknown
+	}
+	return editorOutcome(out, o.id)
+}
+
+func editorOutcome(out Outcome, editID string) Outcome {
 	// A provider may echo a draft or credential anywhere in its error.
 	out.Error, out.MessageURL = "", ""
 	if out.Unanswered || out.Kind == OutcomeTransient && !out.NotSent ||
-		out.Kind == OutcomeOK && (out.MessageID == "" || o.edit && out.MessageID != o.id) {
+		out.Kind == OutcomeOK && (out.MessageID == "" || editID != "" && out.MessageID != editID) {
 		out.Kind = OutcomeUnknown
 	}
 	if out.Kind != OutcomeOK {

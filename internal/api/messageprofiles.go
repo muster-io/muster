@@ -403,10 +403,10 @@ func draftInputs(id *auth.Identity, b *gen.MessageProfileDraft, send bool) (mess
 // renderDraft shares the reference checks, samples, layer resolution and
 // renderer. Only a test binds the preview to a specific posting address.
 func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string) (*renderedDraft, error) {
-	return s.renderProfileDraft(ctx, b, sendTo, false, nil)
+	return s.renderProfileDraft(ctx, b, sendTo, "", nil)
 }
 
-func (s *Server) renderProfileDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string, editor bool, info json.RawMessage) (*renderedDraft, error) {
+func (s *Server) renderProfileDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo, editorSlot string, info json.RawMessage) (*renderedDraft, error) {
 	if err := s.requireProfiles(ctx); err != nil {
 		return nil, err
 	}
@@ -417,7 +417,7 @@ func (s *Server) renderProfileDraft(ctx context.Context, b *gen.MessageProfileDr
 	if err != nil {
 		return nil, err
 	}
-	send := sendTo != ""
+	send, editor := sendTo != "", editorSlot != ""
 	simulation, err := previewSimulation(b)
 	if err != nil {
 		return nil, err
@@ -507,7 +507,7 @@ func (s *Server) renderProfileDraft(ctx context.Context, b *gen.MessageProfileDr
 	}
 	if editor {
 		target.info = info
-		if simulation != nil {
+		if simulation != nil && editorSlot == "root" {
 			// Editing the root never addresses the selected simulated reply.
 			simulation.Event = ""
 		}

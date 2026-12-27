@@ -34,8 +34,50 @@ func (e Editor) UpdateEditorRoot(ctx context.Context, id string, in delivery.Edi
 	if err != nil || !validID(id) || !e.Client.editorAddress(id) {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
 	}
-	ctx = requestlog.WithEditor(ctx, id)
-	res, r := e.Client.do(ctx, outbound.ClassInteractive, "editMessage", http.MethodPatch, "messages/"+Segment(id), nil, wire.edit, nil)
+	return e.edit(ctx, id, "", "", wire.edit)
+}
+
+// PublishEditorReply sends the latest confirmed Thread reference or null
+// for a first reply when postMessage returned no reference.
+func (e Editor) PublishEditorReply(ctx context.Context, in delivery.EditorReply) delivery.Outcome {
+	if !e.replyTarget(in) {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	wire, err := (profileTarget{info: e.Info, channel: in.ChatID, test: true, reply: true, threadRef: in.ThreadRef}).fit(in.Message)
+	if err != nil {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	return e.Client.createEditorMessage(ctx, in.Key, in.ParentID, wire.reply)
+}
+
+// UpdateEditorReply uses the channel, parent and Thread reference of the
+// original reply. A bridge without edit support receives no request.
+func (e Editor) UpdateEditorReply(ctx context.Context, id string, in delivery.EditorReply) delivery.Outcome {
+	if !e.Info.editsReplies() || !e.replyTarget(in) || in.ThreadRef == "" ||
+		!validID(id) || id == in.ParentID || !e.Client.editorAddress(id) {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	ref := ReplyAddress{Channel: in.ChatID, ID: id, Parent: in.ParentID, ThreadRef: in.ThreadRef}
+	wire, err := (profileTarget{info: e.Info, channel: in.ChatID, test: true, edit: true, reply: true, replyAddress: &ref}).fit(in.Message)
+	if err != nil {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	return e.edit(ctx, id, in.ParentID, in.ThreadRef, wire.replyEdit)
+}
+
+func (e Editor) replyTarget(in delivery.EditorReply) bool {
+	return in.DiscussionChatID == "" && validID(in.ChatID) && e.Client.editorAddress(in.ChatID) &&
+		validID(in.ParentID) && e.Client.editorAddress(in.ParentID) &&
+		(in.ThreadRef == "" || validID(in.ThreadRef) && e.Client.editorAddress(in.ThreadRef))
+}
+
+func (e Editor) edit(ctx context.Context, id, parent, thread string, wire any) delivery.Outcome {
+	op, path := "editMessage", "messages/"+Segment(id)
+	if parent != "" {
+		op, path = "editThreadReply", "thread-replies/"+Segment(id)
+	}
+	ctx = requestlog.WithEditor(ctx, id, parent, thread)
+	res, r := e.Client.do(ctx, outbound.ClassInteractive, op, http.MethodPatch, path, nil, wire, nil)
 	if !r.OK() {
 		o := r.Outcome()
 		if r.Classification.Class == ClassGone && r.Classification.Reason == ReasonEditWindowClosed {
@@ -49,5 +91,5 @@ func (e Editor) UpdateEditorRoot(ctx context.Context, id string, in delivery.Edi
 	if res.Status != http.StatusOK || unmarshalExact(res.Body, &answer) != nil || answer.Truncated == nil {
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown}
 	}
-	return delivery.Outcome{Kind: delivery.OutcomeOK, Status: res.Status, MessageID: id}
+	return delivery.Outcome{Kind: delivery.OutcomeOK, Status: res.Status, MessageID: id, ThreadRef: thread}
 }

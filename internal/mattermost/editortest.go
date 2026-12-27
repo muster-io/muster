@@ -21,7 +21,7 @@ var editorPostID = regexp.MustCompile(`^[a-z0-9]{26}$`)
 
 // PublishEditorRoot uses the preview look, with no callback URL or secret.
 func (c *Client) PublishEditorRoot(ctx context.Context, in delivery.EditorRoot) delivery.Outcome {
-	return c.editorRoot(ctx, "", in)
+	return c.editorPost(ctx, "", "", in)
 }
 
 // UpdateEditorRoot replaces the selected post in place.
@@ -29,21 +29,45 @@ func (c *Client) UpdateEditorRoot(ctx context.Context, id string, in delivery.Ed
 	if !editorPostID.MatchString(id) {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
 	}
-	return c.editorRoot(ctx, id, in)
+	return c.editorPost(ctx, id, "", in)
 }
 
-func (c *Client) editorRoot(ctx context.Context, id string, in delivery.EditorRoot) delivery.Outcome {
+// PublishEditorReply names a checked root in the bot's own channel.
+func (c *Client) PublishEditorReply(ctx context.Context, in delivery.EditorReply) delivery.Outcome {
+	return c.editorReply(ctx, "", in)
+}
+
+// UpdateEditorReply addresses only the recorded post.
+func (c *Client) UpdateEditorReply(ctx context.Context, id string, in delivery.EditorReply) delivery.Outcome {
+	if !editorPostID.MatchString(id) || id == in.ParentID {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	return c.editorReply(ctx, id, in)
+}
+
+func (c *Client) editorReply(ctx context.Context, id string, in delivery.EditorReply) delivery.Outcome {
+	if !editorPostID.MatchString(in.ParentID) || in.ThreadRef != in.ParentID || in.DiscussionChatID != "" {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	return c.editorPost(ctx, id, in.ParentID, in.EditorRoot)
+}
+
+func (c *Client) editorPost(ctx context.Context, id, parent string, in delivery.EditorRoot) delivery.Outcome {
 	wire := testProfilePost(in.Message, previewLook(in.Version, in.PublicURL), "")
-	wire.ChannelID = in.ChatID
+	wire.ChannelID, wire.RootID = in.ChatID, parent
 	if in.BotID == "" || !messages.MeasureProfile(messages.MarkupMarkdown, 0, measuredPost(wire)).Fits {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
 	}
-	ctx = requestlog.WithEditor(ctx, id)
+	ctx = requestlog.WithEditor(ctx, id, parent)
 	var p post
 	var r Result
 	if id == "" {
 		p, r = c.createPost(ctx, outbound.ClassInteractive, wire)
 	} else {
+		if wire.Props == nil {
+			// Omitted or null props would keep the previous buttons.
+			wire.Props = &props{Attachments: []attachment{}}
+		}
 		p, r = c.patchPost(ctx, outbound.ClassInteractive, id, patch{Message: wire.Message, Props: wire.Props})
 		if r.Status == http.StatusNotFound {
 			return gone(r)
@@ -56,16 +80,28 @@ func (c *Client) editorRoot(ctx context.Context, id string, in delivery.EditorRo
 		UserID string `json:"user_id"`
 	}
 	if json.Unmarshal(r.Body, &author) != nil || author.UserID != in.BotID || p.ChannelID != in.ChatID ||
-		p.RootID != "" || !editorPostID.MatchString(p.ID) || strings.Contains(p.ID, string(c.settings.Token)) {
+		p.RootID != parent || !editorPostID.MatchString(p.ID) || strings.Contains(p.ID, string(c.settings.Token)) {
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown}
 	}
-	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: p.ID, Status: r.Status}
+	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: p.ID, ThreadRef: parent, Status: r.Status}
 }
 
 // CheckEditorRoot reads only the known address. A plain GET distinguishes
 // a deleted post from a policy refusal, before any edit has started.
 func (c *Client) CheckEditorRoot(ctx context.Context, class outbound.Class, id, channel, bot string) delivery.Outcome {
-	if !editorPostID.MatchString(id) {
+	return c.checkEditorPost(ctx, class, id, channel, bot, "")
+}
+
+// CheckEditorReply verifies the bot, channel and parent before patching.
+func (c *Client) CheckEditorReply(ctx context.Context, class outbound.Class, id, channel, bot, parent string) delivery.Outcome {
+	if !editorPostID.MatchString(parent) || parent == id {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal}
+	}
+	return c.checkEditorPost(ctx, class, id, channel, bot, parent)
+}
+
+func (c *Client) checkEditorPost(ctx context.Context, class outbound.Class, id, channel, bot, parent string) delivery.Outcome {
+	if !editorPostID.MatchString(id) || channel == "" || bot == "" {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal}
 	}
 	r := c.getPost(requestlog.WithDirect(ctx, logging.Secret(id)), class, id)
@@ -81,7 +117,7 @@ func (c *Client) CheckEditorRoot(ctx context.Context, class outbound.Class, id, 
 		DeleteAt int64  `json:"delete_at"`
 	}
 	if json.Unmarshal(r.Body, &current) != nil || current.ID != id || current.UserID != bot ||
-		current.ChannelID != channel || current.RootID != "" || current.DeleteAt != 0 {
+		current.ChannelID != channel || current.RootID != parent || current.DeleteAt != 0 {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal, Status: http.StatusForbidden}
 	}
 	return delivery.Outcome{Kind: delivery.OutcomeOK}

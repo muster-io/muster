@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/messagetests"
 )
 
@@ -29,6 +30,7 @@ const (
 
 type testTargets struct {
 	operation messagetests.Input
+	rendered  delivery.EditorRoot
 	ordinary  bool
 	requests  []messagetests.Request
 	marked    bool
@@ -151,21 +153,31 @@ func (f *testTargets) Session(ctx context.Context, r messagetests.Request, id st
 	t, err := f.Preview(ctx, r)
 	t.DestinationID = mattermostID
 	last := messagetests.Operation{ID: editorOperationID, SessionID: id, Slot: "root", Intent: "create", State: "started"}
-	return messagetests.Session{ID: id, Target: t, LastOperation: &last}, err
+	state := messagetests.Session{ID: id, Target: t, LastOperation: &last}
+	if slot := f.operation.Slot; slot != "" && slot != "root" {
+		state.ReplyOperations = []messagetests.Operation{{ID: "MT0000000000AB", SessionID: id, Slot: slot,
+			Intent: "update", State: "succeeded", RootGeneration: 3, SlotRevision: 2}}
+	}
+	return state, err
 }
 
 func (f *testTargets) Run(ctx context.Context, r messagetests.Request, session string, in messagetests.Input, render messagetests.Render) (messagetests.Operation, error) {
-	if _, _, err := render(ctx, mattermostID, nil); err != nil {
+	draft, _, err := render(ctx, mattermostID, nil)
+	if err != nil {
 		return messagetests.Operation{}, err
 	}
-	f.operation = in
+	f.operation, f.rendered = in, draft
 	return f.Operation(ctx, r, session, editorOperationID)
 }
 
 func (f *testTargets) Operation(_ context.Context, r messagetests.Request, session, operation string) (messagetests.Operation, error) {
 	f.requests = append(f.requests, r)
+	slot := f.operation.Slot
+	if slot == "" {
+		slot = "root"
+	}
 	return messagetests.Operation{ID: operation, SessionID: session, State: "unknown", Reason: "outcome_unknown",
-		Slot: "root", Intent: "create", ReplacementAvailable: true, DuplicateRisk: true}, f.err
+		Slot: slot, Intent: "create", ReplacementAvailable: true, DuplicateRisk: true}, f.err
 }
 
 func TestMessageTestSessionsAPI(t *testing.T) {
@@ -268,5 +280,92 @@ func TestMessageTestSessionsAPI(t *testing.T) {
 	id.Permissions = []auth.Permission{"destinations:test", "templates:preview"}
 	if a := get(session); a.status != http.StatusForbidden {
 		t.Fatalf("continuation without read: %d", a.status)
+	}
+}
+
+func TestMessageTestReplyAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	id := x.srv.tokens.(*fakeTokens).idents[fullToken]
+	id.Permissions = []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	targets, render := &testTargets{}, &simulationRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = render, &fakeProfiles{}, newFakeOrganization()
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{ID: 7, Version: 8, PublicID: "CNAAAAAAAAAAA1", Type: connections.TypeMattermost}}}
+	x.srv.messageTests = targets
+	const (
+		session    = editorSessionsURL + "/" + editorSessionID
+		operations = session + "/operations"
+		params     = `{"editor_id":"one","operation_key":"thread","slot":"reminder","intent":"update","root_generation":3,"slot_revision":1,"draft":`
+		event      = `"simulation":{"event":"reminder"}`
+	)
+	send := func(fields string) answer {
+		return x.as(t, fullToken, http.MethodPost, operations,
+			params+strings.Replace(editorDraft, `"channel"`, fields+`,"channel"`, 1)+"}")
+	}
+	for _, tc := range []struct {
+		fields, pointer string
+		status          int
+	}{
+		{event, "/draft/source", 422},
+		{simulationJSON, "/draft/simulation/event", 422},
+		{simulationJSON + `,"simulation":{}`, "/draft/simulation/event", 422},
+		{simulationJSON + `,"simulation":{"event":"resolved"}`, "/draft/simulation/event", 422},
+		{simulationJSON + `,"event":"reminder",` + event, "/draft/event", 422},
+		{simulationJSON + `,"simulation":{"event":"reminder","resolved_count":0,"resolved_indices":[]}`, "/draft/simulation/resolved_indices", 422},
+		{strings.Replace(simulationJSON, "2026-10-12", "2026-02-30", 1) + "," + event, "/draft/source/alertmanager/alerts/0/startsAt", 400},
+		{strings.Replace(simulationJSON, `"pod"`, `" "`, 1) + "," + event, "/draft/source/alertmanager/alerts/0/labels/ ", 422},
+	} {
+		if a := send(tc.fields); a.status != tc.status || !strings.Contains(string(a.body), `"pointer":"`+tc.pointer+`"`) {
+			t.Fatalf("want %d at %s, got %d %s", tc.status, tc.pointer, a.status, a.body)
+		}
+	}
+	if a := send(`"source":{"alert_group_id":"AGAAAAAAAAAAA1"},` + event); a.status != http.StatusForbidden ||
+		len(render.profiles) != 0 || targets.operation.Key != "" || len(targets.requests) != 0 || len(fd.sources) != 0 {
+		t.Fatalf("invalid selection reached the editor: %d %s", a.status, a.body)
+	}
+
+	fields := simulationJSON + "," + event
+	x.srv.templates = &budgetProfileRenderer{} // A root without a matching rendered reply.
+	if a := send(fields); a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), `"pointer":"/draft/simulation/event"`) ||
+		targets.operation.Key != "" {
+		t.Fatalf("missing reply accepted: %d %s", a.status, a.body)
+	}
+	x.srv.templates = &editorReplyRenderer{}
+	if a := send(fields); a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), `"pointer":"/draft"`) ||
+		targets.operation.Key != "" {
+		t.Fatalf("oversize reply accepted: %d %s", a.status, a.body)
+	}
+	x.srv.templates = render
+	a := send(fields)
+	if a.status != http.StatusOK || a.json(t)["slot"] != "reminder" || targets.operation.Slot != "reminder" ||
+		targets.operation.Generation != 3 || targets.operation.Revision != 1 || targets.rendered.Message.Kind != messages.KindReply ||
+		len(targets.rendered.Message.Blocks) == 0 || targets.rendered.Message.Blocks[0].Source != "reminder" ||
+		len(render.profiles) != 1 || render.profiles[0].Test || render.profiles[0].Simulation.Event != "reminder" ||
+		strings.Contains(string(a.body), "never-show") || len(fd.sources) != 0 {
+		t.Fatalf("selected reply: %d %s, operation %+v", a.status, a.body, targets.operation)
+	}
+	get := func(url string) answer { return x.as(t, fullToken, http.MethodGet, url+"?editor_id=one", "") }
+	a = get(session)
+	view := a.json(t)
+	last, _ := view["last_operation"].(map[string]any)
+	replies, _ := view["reply_operations"].([]any)
+	if a.status != http.StatusOK || last["slot"] != "root" || len(replies) != 1 {
+		t.Fatalf("read session: %d %s", a.status, a.body)
+	}
+	reply, _ := replies[0].(map[string]any)
+	if reply["slot"] != "reminder" || reply["slot_revision"] != float64(2) || reply["root_generation"] != float64(3) {
+		t.Fatalf("reply slot: %v", reply)
+	}
+	if a := get(operations + "/" + editorOperationID); a.status != http.StatusOK || a.json(t)["slot"] != "reminder" {
+		t.Fatalf("read reply: %d %s", a.status, a.body)
+	}
+	for cause, code := range map[error]string{
+		messagetests.ErrRootRequired:      "message_test_root_required",
+		messagetests.ErrThreadUnavailable: "message_test_thread_unavailable",
+		messagetests.ErrSlotConflict:      "message_test_slot_conflict",
+	} {
+		targets.err = cause
+		if a := send(fields); a.status != http.StatusConflict || a.code(t) != code || strings.Contains(string(a.body), "never-show") {
+			t.Fatalf("want %s: %d %s", code, a.status, a.body)
+		}
 	}
 }

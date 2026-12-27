@@ -279,6 +279,20 @@ type Editor interface { PublishEditorRoot() }
 			},
 			want: "rule 3: internal/delivery.Editor has no method UpdateEditorRoot",
 		},
+		{
+			name: "editor reply edit missing",
+			files: map[string]string{
+				"go.mod": goMod,
+				"internal/delivery/adapter.go": `package delivery
+
+type Adapter interface { Publish(); Update(); Reply() }
+type Gateway interface { Notify() }
+type DirectMessenger interface { SendDirect(); EditDirect() }
+type Editor interface { PublishEditorRoot(); UpdateEditorRoot(); PublishEditorReply() }
+`,
+			},
+			want: "rule 3: internal/delivery.Editor has no method UpdateEditorReply",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

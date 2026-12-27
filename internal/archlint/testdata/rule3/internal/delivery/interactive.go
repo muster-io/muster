@@ -23,3 +23,10 @@ func testRoot(ctx context.Context, e Editor, c editorClient, msg Message) error 
 	}
 	return c.UpdateEditorRoot(ctx, "1", msg)
 }
+
+func testReply(ctx context.Context, e Editor, c editorClient, msg Message) error {
+	if err := c.PublishEditorReply(ctx, msg); err != nil {
+		return err
+	}
+	return e.UpdateEditorReply(ctx, "2", msg)
+}

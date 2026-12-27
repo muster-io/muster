@@ -804,3 +804,35 @@ func TestMaskTelegramEditorPresses(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskTelegramEditorReplies(t *testing.T) {
+	const (
+		address = `"chat":{"id":-1002},"message_thread_id":42,"message_id":43`
+		origin  = `"is_automatic_forward":true,"message_id":42,"chat":{"id":-1002},"forward_origin":{"type":"channel","chat":{"id":-1001},"message_id":42}`
+		copyMsg = `{` + origin + `,"text":"🧪 Test message\nroot289"}`
+		reply   = `{` + address + `,"text":"🧪 Тестовое сообщение\nreply289","reply_markup":{"inline_keyboard":[[{"text":"button289"}]]},"reply_to_message":` + copyMsg + `}`
+		normal  = `{"message":{"message_id":43,"chat":{"id":-1010},"text":"ordinary diagnostics"}}`
+	)
+	for _, event := range []string{
+		`"message":` + reply,
+		`"edited_message":` + reply,
+		`"message":{"message_id":44,"text":"comment","reply_to_message":` + reply + `}`,
+		`"callback_query":{"data":"preview-0","message":` + reply + `}`,
+	} {
+		update := `{"update_id":789,` + event + `}`
+		raw := []byte(update)
+		hook, size, cut := recordTextOf(raw, false, "", 0)
+		poll := outbound.Record{ResponseBody: []byte(`{"ok":true,"result":[` + normal + "," + update + "," + normal + "]}")}
+		MaskTelegramPoll(&poll)
+		if size != int64(len(raw)) || cut || string(raw) != update || bytes.Count(poll.ResponseBody, []byte(normal)) != 2 {
+			t.Fatalf("lost original Telegram update or neighbouring diagnostics: %s", poll.ResponseBody)
+		}
+		for _, s := range []string{hook, string(poll.ResponseBody)} {
+			if !json.Valid([]byte(s)) || !strings.Contains(s, address) || !strings.Contains(s, origin) ||
+				strings.Contains(s, "root289") || strings.Contains(s, "reply289") || strings.Contains(s, "button289") ||
+				strings.Count(s, privateBody) != 3 {
+				t.Fatalf("expected masked reply and automatic copy with distinct addresses: %s", s)
+			}
+		}
+	}
+}

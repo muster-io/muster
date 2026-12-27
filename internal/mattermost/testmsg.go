@@ -334,7 +334,13 @@ func testPost(m messages.Message, l look, nonce string) post {
 // this marker and must display names even on a linked Connection.
 func testProfilePost(m messages.Message, l look, nonce string) post {
 	l.space = ""
-	return markTest(profilePost(m, l, nil), m.Language, l.limit, nonce)
+	p := profilePost(m, l, nil)
+	if m.Kind == messages.KindReply {
+		// A reply can be plain text or have an untitled attachment.
+		p.Message = joinLines(messages.TestMark(m.Language), p.Message)
+		return p
+	}
+	return markTest(p, m.Language, l.limit, nonce)
 }
 
 func markTest(p post, language string, limit int, nonce string) post {

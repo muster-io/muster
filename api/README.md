@@ -438,6 +438,46 @@ channel and any Destination in the draft must agree with the session. A selected
 does not change the root slot. The server owns all messenger addresses and supplies any required
 Bridge creation key. Never send an external message ID or an Idempotency-Key header to this API.
 
+To send a Thread reply, choose a `PreviewThreadEvent` as `slot` and use the same value in
+`draft.simulation.event`. Supply `draft.source`. Missing or mismatched selection returns 422.
+For example, after publishing the first root, send the following request with the current editor
+ID, a fresh key and your authorized profile.
+
+```json
+{
+  "editor_id": "tab_1",
+  "operation_key": "reply_1",
+  "slot": "reminder",
+  "intent": "create",
+  "root_generation": 1,
+  "slot_revision": 0,
+  "draft": {
+    "channel": "mattermost",
+    "profile_id": "MP0000000000AA",
+    "source": {"example": "single_alert"},
+    "simulation": {"event": "reminder"}
+  }
+}
+```
+
+Use the current `root_generation` and the revision for that event. The session's `last_operation`
+describes the root. Its optional `reply_operations` lists the latest attempt for each event in the
+current generation. Use that entry's `slot_revision`, or zero when the event has no entry. Check
+the state even at revision zero. An uncertain creation may have posted a reply. An edit uses
+`intent: update` and the known revision. Only that event advances on success. Editing a root keeps
+its replies. Publishing a new root starts with no reply slots.
+
+On `409 message_test_root_required` offer to publish the root first. A missing Telegram discussion
+association returns `409 message_test_thread_unavailable`. Check the session again before trying
+a reply. A verified automatic copy is a separate known address for cleanup. It does not add a send
+to `known_message_count`. A changed discussion requires a new target check and session.
+A reply cannot fall back to an unrelated Thread or a channel post. The client supplies no Thread ID.
+
+Bridge reply creations, including replacements, use the last confirmed Thread reference for that
+root. A competing creation gets `409 message_test_slot_conflict` while the first is pending.
+Read the outcome before choosing the next operation. Edits of separate events are independent.
+Each uses its original address and requires current `edit_thread_replies` support.
+
 The response includes the `MT` operation ID. Use
 `GET /message-test-sessions/{session_id}/operations/{operation_id}?editor_id=…` to check progress.
 An HTTP 200 can carry any of the following states.
@@ -457,8 +497,10 @@ When `replacement_available` is true, show the duplicate risk and offer Send new
 makes no request. After explicit confirmation repeat the same draft and slot with `intent: replace`,
 a fresh key, the previous `MT` ID in `replaces_operation_id` and `acknowledge_duplicate: true`.
 A changed draft cannot reuse that confirmation. Missing acknowledgement returns
-`409 message_test_confirmation_required`. A successful replacement starts a new generation and retains
-earlier confirmed addresses for manual cleanup.
+`409 message_test_confirmation_required`. Replacing the root starts a new generation. Replacing a
+reply affects only its event slot under that root. Both keep earlier confirmed addresses for manual
+cleanup. Operations in a former generation remain readable under the same access checks. An old
+reply cannot be edited or replaced.
 
 The Audit log records each operation and outcome without sample content. Expiry records an abandoned
 started operation as `unknown` even if the editor never reads it again. Editor tests never change
