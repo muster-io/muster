@@ -121,7 +121,9 @@ export async function fire(integrationId: string, series: string) {
   await notify(integrationId, key, { reason: "first notification" });
 }
 
-export async function seedVisual(admin: Api) {
+// The interactive preview only needs the configuration and its registered receiver.
+// Publishing the visual editor's initial message here would change the fake post counts.
+export async function seedVisualConfiguration(admin: Api) {
   const profile = await admin.call<MessageProfile>("POST", profiles, {
     name: "Visual Operations",
     document: {
@@ -190,6 +192,11 @@ export async function seedVisual(admin: Api) {
     policy,
   });
   const integrationId = await fakeIntegration(integration);
+  return { profile, route, integrationId, inherited, receiver: integration };
+}
+
+export async function seedVisual(admin: Api) {
+  const { profile, route, integrationId, inherited } = await seedVisualConfiguration(admin);
   await fire(integrationId, "initial");
   const groupId = await alertGroupOf(integrationId, alertname);
   return { profile, route, groupId, integrationId, inherited };

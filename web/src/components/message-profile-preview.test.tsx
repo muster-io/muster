@@ -397,3 +397,120 @@ test.each([
     expect(content.querySelector("a, img")).toBeNull();
   },
 );
+
+function ChangingSource() {
+  const [active, setActive] = useState(true);
+  const { result, error } = useProfilePreview(
+    {
+      document: operations.document,
+      channel: "mattermost",
+      source: { example: active ? "mixed_statuses" : "long_content" },
+    },
+    true,
+  );
+  return (
+    <>
+      <button type="button" onClick={() => setActive((a) => !a)}>
+        switch
+      </button>
+      <p role="status">{error ? "failed" : result?.output}</p>
+    </>
+  );
+}
+
+test.each([200, 412, 501])(
+  "A to B to A ignores the first A even after late HTTP %i",
+  async (status) => {
+    let finish!: (response: Response) => void;
+    const late = new Promise<Response>((done) => {
+      finish = done;
+    });
+    const fetch = vi
+      .spyOn(window, "fetch")
+      .mockImplementationOnce(() => late)
+      .mockImplementation(async (_input, init) => {
+        const second = typeof init?.body === "string" && init.body.includes("long_content");
+        return reply(200, profilePreview(second ? "B" : "fresh A"));
+      });
+    const client = new QueryClient();
+    await render(
+      <QueryClientProvider client={client}>
+        <ChangingSource />
+      </QueryClientProvider>,
+    );
+    await expect.poll(() => fetch.mock.calls.length).toBe(1);
+    const change = page.getByRole("button", { name: "switch" });
+    await change.click();
+    await expect.element(page.getByRole("status")).toHaveTextContent("B");
+    await change.click();
+    await expect.element(page.getByRole("status")).toHaveTextContent("fresh A");
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    finish(
+      reply(
+        status,
+        status === 200 ? profilePreview("obsolete A") : { title: "Late refusal", status },
+      ),
+    );
+    await late;
+    await expect.poll(() => client.isFetching()).toBe(0);
+    await expect.element(page.getByRole("status")).toHaveTextContent("fresh A");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  },
+);
+
+test("the collapsed root leaves the reply, separate budgets and removal reasons available", async () => {
+  const result = profilePreview("Root heading");
+  result.state = {
+    status: "firing",
+    language: "en",
+    started_at: "2026-10-12T09:00:00Z",
+    example: "mixed_statuses",
+    firing_count: 2,
+    resolved_count: 1,
+  };
+  result.technical = { assumed_limits: true, payload: {} };
+  result.diagnostics.push({ block_id: commonLabels, stage: "optional", reason: "block_removed" });
+  result.reply = {
+    output: "Reminder [Address](https://example.org)",
+    thread_event: { kind: "reminder", degraded: false, notice: "Reminder" },
+    budget: { ...result.budget, used: 33 },
+    technical: result.technical,
+    sections: [],
+    diagnostics: [{ block_id: alerts, stage: "optional", reason: "alert_removed" }],
+  };
+  const select = vi.fn();
+  function Display() {
+    const [expanded, setExpanded] = useState(true);
+    return (
+      <MessageProfilePreview
+        result={result}
+        expanded={expanded}
+        onExpand={setExpanded}
+        selected={commonLabels}
+        onSelect={select}
+      />
+    );
+  }
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <Display />
+    </I18nextProvider>,
+  );
+  const toggle = page.getByTestId("toggle-preview-root");
+  const root = page.getByTestId("profile-preview");
+  const thread = page.getByTestId("profile-reply");
+  await expect.element(root).toMatchTextContent("12 of 100");
+  await expect.element(root).toMatchTextContent("Block removed to fit the limit");
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(root).not.toBeVisible();
+  await expect.element(thread).toBeVisible();
+  await expect.element(thread).toMatchTextContent("33 of 100");
+  await expect.element(thread).toMatchTextContent("Assumed limits");
+  await expect.element(thread.getByTestId("thread-output")).toMatchTextContent("Reminder");
+  await expect.element(thread.getByRole("link")).not.toBeInTheDocument();
+  await thread.getByRole("button", { name: /Alert removed to fit/ }).click();
+  expect(select).toHaveBeenCalledWith(alerts);
+  await toggle.click();
+  await expect.element(root).toBeVisible();
+});

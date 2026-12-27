@@ -53,6 +53,7 @@ import { DestinationSecrets, refreshWebhook } from "../components/destination-se
 import { BrokenBanner, HealthBadge } from "../components/destination-health";
 import { destinationMessengerName, useConnectionsById } from "../components/destination-label";
 import { DestinationPreviewPanel } from "../components/destination-preview-panel";
+import { DestinationProfilePreview } from "../components/destination-profile-preview";
 import { DestinationTestPanel } from "../components/destination-test-panel";
 import { PageTitle } from "../components/docs-link";
 import { ManagedByBadge, ManagedByWarning } from "../components/managed-by";
@@ -467,6 +468,11 @@ function DestinationView({ destinationId }: { destinationId: string }) {
                   slackBot={connection?.type === "slack" ? connection.bot_name : null}
                 />
               ) : null}
+              <DestinationProfilePreview
+                destination={destination}
+                dirty={dirty}
+                readError={query.error}
+              />
               {canTest && (
                 <TestAndPreview key={destination.id} destination={destination} dirty={dirty} />
               )}

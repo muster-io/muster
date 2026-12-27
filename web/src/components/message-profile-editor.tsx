@@ -12,11 +12,12 @@ import { useTranslation } from "react-i18next";
 import { useGetMessageProfile } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { Route } from "../api/gen/model";
-import { isApiError, isStale } from "../lib/api";
+import { isApiError, isStale, useSession } from "../lib/api";
 import { editLayer } from "../lib/message-profile-layers";
 import {
   DestinationChanged,
   type Parents,
+  type SubmittedOrder,
   refreshParents,
   saveOrder,
   useProfileCheck,
@@ -27,8 +28,8 @@ import {
   assignedProfile,
   editorDraft,
   hasOrder,
-  previewDraft,
   rootDraft,
+  routeOrderInput,
   structure,
   threadStyle,
 } from "../lib/message-profile-state";
@@ -50,7 +51,13 @@ import { MessageBlockProperties } from "./message-block-properties";
 import { MessageBlockTree } from "./message-block-tree";
 import { MessageProfileOverrides } from "./message-profile-overrides";
 import { MessageProfileImpact } from "./message-profile-impact";
-import { MessageProfilePreview, ProfileIssues, useProfilePreview } from "./message-profile-preview";
+import { MessageProfilePreview, ProfileIssues } from "./message-profile-preview";
+import {
+  MessagePreviewControls,
+  PreviewMode,
+  useInteractivePreview,
+  usePreviewFields,
+} from "./message-preview-controls";
 import { MessageProfileReadError } from "./message-profile-read-error";
 import {
   MessageProfileSample,
@@ -80,6 +87,7 @@ type Entry =
 
 export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
   const { t } = useTranslation();
+  const session = useSession();
   const [revision, setRevision] = useState(0);
   const ready = useMessageProfilesReady();
   const canRead = useCan("message-profiles:read");
@@ -104,7 +112,7 @@ export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
     <>
       {catalogue.isError && <MessageProfileReadError read={catalogue} />}
       <ReadProfile
-        key={[route?.id ?? id, revision].join("/")}
+        key={[session?.user.id, route?.id ?? id, revision].join("/")}
         restart={() => setRevision((value) => value + 1)}
         id={id}
         route={route}
@@ -177,6 +185,9 @@ function Editor({
     field: { value: draft, onChange: setDraft },
   } = useController({ name: "draft", control });
   const [context, setContext] = useState<Route>();
+  const [effectiveRoute, setEffectiveRoute] = useState(true);
+  const form = usePreviewFields();
+  const original = form.input.source === "original";
   const [selection, setSelection] = useState(profile.document.blocks[0]?.id ?? "");
   const [panel, setPanel] = useState<Panel>("structure");
   const [channelOnly, setChannelOnly] = useState(false);
@@ -224,10 +235,15 @@ function Editor({
   const editable =
     permitted && (route ? canEditRoute : canEditProfile && profile.system_key === null);
   const previewAllowed = canPreview && permitted;
-  const choices = useProfileSample(previewAllowed, sample, view);
-  const transferAllowed = previewAllowed && !choices.groupMissing && !choices.timeline.missing;
-  const root = rootDraft(base.profile, active, sample, view);
-  const request = previewDraft(root, sample);
+  const choices = useProfileSample(previewAllowed, sample, view, original);
+  const transferAllowed =
+    original &&
+    effectiveRoute &&
+    previewAllowed &&
+    !choices.groupMissing &&
+    !choices.timeline.missing;
+  const previewRoute = route && !effectiveRoute ? undefined : view;
+  const root = rootDraft(base.profile, active, sample, previewRoute);
   const layer = route
     ? channelOnly
       ? "route_channel"
@@ -236,13 +252,24 @@ function Editor({
       ? "profile_channel"
       : "profile";
   const localIssue = draftIssue(active, view, layer);
-  const preview = useProfilePreview(request, choices.available && !stale && !localIssue);
+  const preview = useInteractivePreview(
+    form,
+    root,
+    choices.available && !stale && !localIssue,
+    sample,
+  );
+  const { request } = preview;
   const clearDestination = () =>
     setSample({ ...sample, destinationId: null, destinationEtag: undefined });
   const invalidTarget = choices.targetMissing || preview.error instanceof DestinationChanged;
   if (sample.destinationId && invalidTarget) clearDestination();
   const outdated = stale || isStale(preview.error);
-  const refused = isApiError(preview.error) && preview.error.status === 422;
+  const refused =
+    isApiError(preview.error) &&
+    preview.error.status === 422 &&
+    !preview.error.errors?.every(
+      ({ pointer }) => pointer.startsWith("/source/") || pointer.startsWith("/simulation/"),
+    );
   // A background read can observe a newer parent while an older check is
   // still in flight. Its response must no longer authorize a write.
   const beginCheck = useProfileCheck(
@@ -251,7 +278,7 @@ function Editor({
   const save = useMutation({
     networkMode: "always",
     retry: false,
-    mutationFn: (signal: AbortSignal) => saveOrder(client, parents, draft, !!base.route, signal),
+    mutationFn: (input: SubmittedOrder) => saveOrder(client, parents, input),
     onSuccess: (updated) => {
       const savedRoute = base.route ? updated.route : undefined;
       setBase({ profile: updated.profile, route: savedRoute });
@@ -265,39 +292,66 @@ function Editor({
     },
   });
   const held = isApiError(save.error) && save.error.code === "profile_impact_required";
-  const issue =
-    localIssue ?? serverIssue(save.error, request) ?? serverIssue(preview.error, request);
-  const effective = preview.result ?? structure(active, view, sample.channel);
+  const submitted = save.variables;
+  const layers = submitted?.routeInput?.message_profile;
+  const rejected =
+    submitted &&
+    serverIssue(
+      save.error,
+      { document: submitted.document, ...layers },
+      base.route?.message_profile?.route_override,
+    );
+  const issue = localIssue ?? rejected ?? serverIssue(preview.error, request);
+  const effective =
+    preview.result ??
+    structure(previewRoute ? active : { document: active.document }, previewRoute, sample.channel);
+  // A Route picked for preview cannot take ownership of a rejected profile field.
+  const issueDraft = issue === rejected ? draft : active;
+  const issueRoute = issue === rejected ? undefined : view;
+  const involved = issue && structure(issueDraft, issueRoute, issue.channel);
   const invalidBlock =
     issue &&
-    (effective.blocks.find((item) => item.id === issue.id) ??
-      structure(active, view, issue.channel).blocks.find((item) => item.id === issue.id));
+    (involved?.blocks.find((item) => item.id === issue.id) ??
+      effective.blocks.find((item) => item.id === issue.id));
   // A missing sort key follows its order selector. A cleared key belongs
   // to the layer that wrote the empty string, even when its rows are hidden.
   const sortKey = issue?.field === "order_label" || issue?.field === "resolved_order_label";
-  const threadOrigin =
-    issue?.thread && !sortKey
-      ? threadStyle(active, invalidBlock, view, issue.channel).sources[issue.field]
+  // A server pointer names the submitted Thread layer. Only a local check
+  // or a proven inherited conflict needs to look up the effective owner.
+  const directThread = issue?.thread && !localIssue && issue.code !== "compact_inherited";
+  const threadOrigin = directThread
+    ? issue.source
+    : issue?.thread && !sortKey
+      ? threadStyle(issueDraft, invalidBlock, issueRoute, issue.channel).sources[issue.field]
       : undefined;
   const reviewThread =
     issue?.thread &&
     (sortKey ? !issue.inheritedOrder : !!sample.event || !!threadOrigin || !invalidBlock);
-  const orderChannel = issue?.source === "profile_channel" || issue?.source === "route_channel";
+  const channelIssue = issue?.source === "profile_channel" || issue?.source === "route_channel";
+  // The Root and Thread may share a block ID and a setting name. Mark only
+  // the control that owns an explicit Thread value, including its channel.
   const fieldIssue =
-    sortKey &&
-    (orderChannel !== channelOnly ||
-      (orderChannel && issue.channel !== sample.channel) ||
+    (sortKey || (threadOrigin && threadOrigin === issue?.source)) &&
+    (channelIssue !== channelOnly ||
+      (channelIssue && issue.channel !== sample.channel) ||
       !!sample.event !== !!reviewThread)
       ? undefined
       : issue;
-  const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
-  const source = effective.sources.find((s) => s.id === block?.id);
-  const selected = block?.id ?? "";
+  // A selected Route block is still editable in Profile only, where it
+  // has no preview values. A preview-only addition remains inspectable.
   const target = editLayer(draft, layer, sample.channel);
+  const selected =
+    target.blocks.some((b) => b.id === selection) ||
+    effective.blocks.some((b) => b.id === selection)
+      ? selection
+      : (target.blocks[0]?.id ?? effective.blocks[0]?.id ?? "");
+  const block = effective.blocks.find((b) => b.id === selected);
+  const source = effective.sources.find((s) => s.id === selected);
   const persisted =
     !base.route && editLayer(editorDraft(base.profile), layer, sample.channel).owns(selected);
   const edited = target.blocks.find((item) => item.id === selected);
-  const editedSource = target.sources.find((item) => item.id === edited?.id);
+  const inspected = edited ?? block;
+  const inspectedSource = (edited && target.sources.find((item) => item.id === selected)) ?? source;
   const update = (next: typeof draft) => {
     if (save.isPending || !editable || held || outdated || next === draft) return;
     save.reset();
@@ -332,8 +386,7 @@ function Editor({
   };
   const reviewIssue = () => {
     if (!issue) return;
-    const involved = structure(active, view, issue.channel);
-    const origin = involved.sources.find((item) => item.id === issue.id);
+    const origin = involved?.sources.find((item) => item.id === issue.id);
     const owner = sortKey
       ? issue.source
       : threadOrigin || origin?.settings[issue.field] || origin?.presence;
@@ -463,7 +516,14 @@ function Editor({
               type="button"
               data-testid="profile-save"
               disabled={!dirty || disabled || !!issue || refused}
-              onClick={() => save.mutate(beginCheck())}
+              onClick={() =>
+                save.mutate({
+                  signal: beginCheck(),
+                  document: draft.document,
+                  routeInput:
+                    base.route && routeOrderInput(base.route, draft.local, draft.channels),
+                })
+              }
             >
               {t("common.save")}
             </Button>
@@ -522,6 +582,7 @@ function Editor({
               setContext(next);
               setSample({
                 ...sample,
+                language: next?.policy.language ?? (i18n.language === "ru" ? "ru" : "en"),
                 groupId: "",
                 destinationId: "",
                 destinationEtag: undefined,
@@ -537,7 +598,7 @@ function Editor({
             )}
             {linked.map((r) => (
               <NativeSelectOption key={r.id} value={r.id}>
-                {r.name}
+                {t("messagePreview.effective", { name: r.name })}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -670,12 +731,12 @@ function Editor({
               }
             />
           ) : (
-            block &&
-            source && (
+            inspected &&
+            inspectedSource && (
               <MessageBlockProperties
                 key={[layer, sample.channel, selected].join("/")}
-                block={edited ?? block}
-                source={editedSource ?? source}
+                block={inspected}
+                source={inspectedSource}
                 preview={block}
                 previewSource={source}
                 layer={layer}
@@ -719,7 +780,27 @@ function Editor({
           </h2>
           {previewAllowed ? (
             <div className="grid min-w-0 gap-3">
-              <MessageProfileSample value={sample} choices={choices} onChange={setSample} />
+              {route ? (
+                <PreviewMode
+                  route={route}
+                  effective={effectiveRoute}
+                  onChange={setEffectiveRoute}
+                />
+              ) : (
+                <p className="text-sm font-medium wrap-anywhere" data-testid="preview-context">
+                  {view
+                    ? t("messagePreview.effective", { name: view.name })
+                    : t("profileEditor.noRoute")}
+                </p>
+              )}
+              <MessageProfileSample
+                value={sample}
+                choices={choices}
+                onChange={setSample}
+                original={original}
+              >
+                <MessagePreviewControls model={preview} allowOriginal />
+              </MessageProfileSample>
               <div
                 id="profile-output"
                 role="tabpanel"
@@ -729,11 +810,13 @@ function Editor({
                   <p className="text-sm text-muted-foreground">{t("blockOptions.previewPaused")}</p>
                 ) : !choices.available ? (
                   <p role="status">{t("profileEditor.unavailable")}</p>
-                ) : preview.error ? (
+                ) : !preview.available ? null : preview.error ? (
                   <ProfileIssues error={preview.error} />
                 ) : preview.result ? (
                   <MessageProfilePreview
                     result={preview.result}
+                    expanded={preview.expanded}
+                    onExpand={preview.setExpanded}
                     selected={selected}
                     onSelect={setSelection}
                   />
@@ -742,6 +825,8 @@ function Editor({
                 )}
               </div>
               {canTest &&
+                original &&
+                effectiveRoute &&
                 !sample.event &&
                 choices.destination &&
                 preview.result &&

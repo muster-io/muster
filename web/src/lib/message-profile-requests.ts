@@ -18,9 +18,9 @@ import {
   getRoute,
   updateRoute,
 } from "../api/gen/endpoints/routes/routes";
-import type { MessageProfile, MessageProfileDraft, Route } from "../api/gen/model";
+import type { MessageProfile, MessageProfileDraft, Route, RouteInput } from "../api/gen/model";
 import { ApiError, isApiError, isStale } from "./api";
-import { type EditorDraft, assignedProfile, routeOrderInput } from "./message-profile-state";
+import { assignedProfile } from "./message-profile-state";
 
 export interface Parents {
   profile: MessageProfile;
@@ -149,31 +149,33 @@ export async function checkParents(parents: Parents, signal: AbortSignal) {
   }
 }
 
+// Keep the exact sections sent at the click for the lifetime of this mutation.
+// A rejected Route field can refer to a layer absent from the current preview.
+export interface SubmittedOrder {
+  signal: AbortSignal;
+  document: MessageProfile["document"];
+  routeInput?: RouteInput;
+}
+
 export async function saveOrder(
   client: QueryClient,
   parents: Parents,
-  draft: EditorDraft,
-  routeMode: boolean,
-  signal: AbortSignal,
+  { signal, document, routeInput }: SubmittedOrder,
 ): Promise<Parents> {
   await checkParents(parents, signal);
   signal.throwIfAborted();
   const { profile, route } = parents;
-  if (routeMode && route) {
-    const updated = await updateRoute(
-      route.id,
-      routeOrderInput(route, draft.local, draft.channels),
-      {
-        headers: { "If-Match": route.etag },
-      },
-    );
+  if (routeInput && route) {
+    const updated = await updateRoute(route.id, routeInput, {
+      headers: { "If-Match": route.etag },
+    });
     await cacheSaved(client, readKeys(getGetRouteQueryKey(route.id), parents.routeKey), updated);
     void client.invalidateQueries({ queryKey: getListRoutesQueryKey() });
     return { profile, route: updated };
   }
   const updated = await updateMessageProfile(
     profile.id,
-    { document: draft.document },
+    { document },
     {
       headers: { "If-Match": profile.etag },
     },

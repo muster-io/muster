@@ -331,6 +331,86 @@ test("a server Thread format error identifies the inheriting Alert setting", () 
   });
 });
 
+test("a refused Thread value uses the saved Route override only when omitted", () => {
+  const pointer = "/message_profile/route_channels/telegram/thread/template";
+  const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
+  const saved = { blocks: [list({ format: "d" })] };
+  const telegram = { thread: { template: "{{ missingFunction }}" } };
+  const request = { document: { blocks: [] }, route_channels: { telegram } };
+  const issue = {
+    id,
+    source: "route_channel",
+    thread: true,
+    field: "template",
+    channel: "telegram",
+  };
+  expect(serverIssue(error, request, saved)).toMatchObject(issue);
+  expect(serverIssue(error, { ...request, route_override: {} }, saved)).toMatchObject({
+    ...issue,
+    id: "thread",
+  });
+  const replacement = { ...list({}), id: "MB000000000018" };
+  expect(
+    serverIssue(error, { ...request, route_override: { blocks: [replacement] } }, saved),
+  ).toMatchObject({ ...issue, id: replacement.id });
+  expect(serverIssue(error, { route_channels: { slack: telegram } }, saved)).toBeUndefined();
+  expect(
+    serverIssue(error, { route_channels: { telegram: { thread: { limit: 4 } } } }, saved),
+  ).toBeUndefined();
+});
+
+test.each([
+  { source: "profile", path: "/document", channel: undefined },
+  { source: "profile_channel", path: "/document/profile_channels/telegram", channel: "telegram" },
+  { source: "route", path: "/message_profile/route_override", channel: undefined },
+  {
+    source: "route_channel",
+    path: "/message_profile/route_channels/telegram",
+    channel: "telegram",
+  },
+])(
+  "a $source Thread pointer selects the submitted field even with both pins",
+  ({ source, path, channel }) => {
+    const thread = { format: "b", template: '{{ println "first" }}second' };
+    const telegram = { thread };
+    const request = {
+      document: { blocks: [list({ format: "d" })], thread, profile_channels: { telegram } },
+      route_override: { thread },
+      route_channels: { telegram },
+    };
+    for (const field of ["format", "template"]) {
+      const pointer = path + "/thread/" + field;
+      const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
+      expect(serverIssue(error, request)).toMatchObject({
+        id,
+        source,
+        channel,
+        thread: true,
+        field,
+        code: "invalid_format",
+      });
+    }
+  },
+);
+
+test("a rejected Route Thread format uses the matching profile channel and inherited pins", () => {
+  const pointer = "/message_profile/route_channels/telegram/thread/format";
+  const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
+  const document = {
+    blocks: [],
+    profile_channels: { telegram: { blocks: [list({ format: "d" })] } },
+  };
+  const request = { document, route_channels: { telegram: { thread: { format: "a" } } } };
+  expect(serverIssue(error, request, { thread: { labels: ["pod", "instance"] } })).toMatchObject({
+    id,
+    source: "route_channel",
+    thread: true,
+    field: "labels",
+    channel: "telegram",
+    code: "compact_inherited",
+  });
+});
+
 test.each([{}, { format: "b" }])(
   "Line validation uses output for B, including implicit B %o",
   (settings) => {

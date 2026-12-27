@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useListAlertGroups } from "../api/gen/endpoints/alert-groups/alert-groups";
@@ -31,11 +31,11 @@ const channels: Record<PreviewFormat, Channel> = {
 };
 export const formats = markup;
 
-export function useProfileSample(enabled: boolean, sample: Sample, route?: Route) {
+export function useProfileSample(enabled: boolean, sample: Sample, route?: Route, original = true) {
   const canReadGroups = useCan("alert-groups:read");
   const canReadAlerts = useCan("alerts:read");
   const canReadDestinations = useCan("destinations:read");
-  const groupsAllowed = enabled && canReadGroups && canReadAlerts;
+  const groupsAllowed = original && enabled && canReadGroups && canReadAlerts;
   const targetsAllowed = enabled && canReadDestinations;
   const recent = useListAlertGroups(
     {
@@ -70,7 +70,8 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
   const destination = destinations.find(
     (target) => target.id === sample.destinationId && target.etag === sample.destinationEtag,
   );
-  const groupMissing = !!sample.groupId && !groups.some((group) => group.id === sample.groupId);
+  const groupMissing =
+    original && !!sample.groupId && !groups.some((group) => group.id === sample.groupId);
   const targetMissing = sample.destinationId !== "" && !destination;
   const timeline = useThreadEntries(sample, groupsAllowed && !groupMissing, canReadDestinations);
   return {
@@ -82,7 +83,7 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
     destination,
     groupMissing,
     targetMissing,
-    available: enabled && !groupMissing && !targetMissing && !timeline.missing,
+    available: enabled && !groupMissing && !targetMissing && (!original || !timeline.missing),
     error: (groupsAllowed && recent.error) || (targetsAllowed && targets.error) || timeline.error,
   };
 }
@@ -130,7 +131,16 @@ export function ProfileDestination({ id, value, onChange, choices }: SampleProps
   );
 }
 
-export function MessageProfileSample({ value, onChange, choices }: SampleProps) {
+export function MessageProfileSample({
+  value,
+  onChange,
+  choices,
+  original,
+  children,
+}: SampleProps & {
+  original: boolean;
+  children: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <>
@@ -168,6 +178,7 @@ export function MessageProfileSample({ value, onChange, choices }: SampleProps) 
             ))}
           </NativeSelect>
         </div>
+        {children}
         {(choices.groupsAllowed || choices.groupMissing) && (
           <div className="grid min-w-0 gap-1">
             <Label htmlFor="profile-group">{t("profileEditor.sample")}</Label>
@@ -204,7 +215,7 @@ export function MessageProfileSample({ value, onChange, choices }: SampleProps) 
             choices={choices}
           />
         )}
-        {value.event && (
+        {original && value.event && (
           <MessageThreadSample timeline={choices.timeline} value={value} onChange={onChange} />
         )}
         {choices.error && (
