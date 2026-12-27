@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useListAlertGroups } from "../api/gen/endpoints/alert-groups/alert-groups";
@@ -65,14 +65,16 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
   const refreshing = sample.destinationId === null && targets.isFetching;
   const choices = refreshing ? undefined : profileReadData(targets)?.items;
   const destinations = targetsAllowed
-    ? (choices ?? []).filter((target) => target.type === sample.channel && target.etag)
+    ? (choices ?? [])
+        .filter((target) => target.type !== "webhook")
+        .filter((target) => target.type === sample.channel && target.etag)
     : [];
   const destination = destinations.find(
     (target) => target.id === sample.destinationId && target.etag === sample.destinationEtag,
   );
   const groupMissing =
     original && !!sample.groupId && !groups.some((group) => group.id === sample.groupId);
-  const targetMissing = sample.destinationId !== "" && !destination;
+  const targetMissing = sample.destinationId !== "" && !destination && !targets.isLoading;
   const timeline = useThreadEntries(sample, groupsAllowed && !groupMissing, canReadDestinations);
   return {
     timeline,
@@ -83,7 +85,11 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
     destination,
     groupMissing,
     targetMissing,
-    available: enabled && !groupMissing && !targetMissing && (!original || !timeline.missing),
+    available:
+      enabled &&
+      !groupMissing &&
+      (sample.destinationId === "" || !!destination) &&
+      (!original || !timeline.missing),
     error: (groupsAllowed && recent.error) || (targetsAllowed && targets.error) || timeline.error,
   };
 }
@@ -96,6 +102,9 @@ interface SampleProps {
 
 export function ProfileDestination({ id, value, onChange, choices }: SampleProps & { id: string }) {
   const { t } = useTranslation();
+  const [markedOnly, setMarkedOnly] = useState(false);
+  const marked = choices.destinations.filter((target) => target.is_test);
+  const filtered = markedOnly && (!choices.destination || choices.destination.is_test === true);
   return (
     <div className="grid min-w-0 gap-1">
       <Label htmlFor={id}>{t("profileEditor.destination")}</Label>
@@ -116,12 +125,28 @@ export function ProfileDestination({ id, value, onChange, choices }: SampleProps
             {t("profileEditor.unavailable")}
           </NativeSelectOption>
         )}
-        {choices.destinations.map((target) => (
+        {(filtered ? marked : choices.destinations).map((target) => (
           <NativeSelectOption key={target.id} value={target.id}>
-            {target.name}
+            {target.is_test ? t("messageTests.marked", { name: target.name }) : target.name}
           </NativeSelectOption>
         ))}
       </NativeSelect>
+      {(marked.length > 0 || filtered) && (
+        <Label className="mt-1" htmlFor={id + "-marked"}>
+          <input
+            type="checkbox"
+            id={id + "-marked"}
+            className="size-4 shrink-0 accent-primary"
+            checked={filtered}
+            onChange={(e) => {
+              setMarkedOnly(e.target.checked);
+              if (e.target.checked && choices.destination && !choices.destination.is_test)
+                onChange({ ...value, destinationId: "", destinationEtag: undefined });
+            }}
+          />
+          {t("messageTests.filter")}
+        </Label>
+      )}
       {choices.targetMissing && (
         <p role="alert" className="text-sm text-destructive">
           {t("profileEditor.destinationChanged")}

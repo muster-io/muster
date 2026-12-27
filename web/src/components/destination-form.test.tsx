@@ -56,6 +56,7 @@ import {
   destinationErrorText,
   destinationErrors,
   serverErrors,
+  versionAction,
 } from "./destination-form";
 import { BrokenBanner, brokenText } from "./destination-health";
 import { MATTERMOST_KIND } from "./mattermost-destination-fields";
@@ -257,6 +258,7 @@ describe("a new Mattermost Destination", () => {
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0]?.[0]).toEqual({
       type: "mattermost",
+      is_test: false,
       name: "alerts",
       connection_id: CONNECTION.id,
       team_id: "team-dev",
@@ -515,6 +517,22 @@ describe("the refusals of a save", () => {
 });
 
 describe("a stored Destination", () => {
+  test("changing only the marker conflicts with a dirty form and replaces a clean one", async () => {
+    const marked = { ...DESTINATION, is_test: true, etag: '"4"' };
+    expect(versionAction(MATTERMOST_KIND, marked, DESTINATION, false)).toBe("replace");
+    expect(versionAction(MATTERMOST_KIND, marked, DESTINATION, true)).toBe("keep");
+    mockReads();
+    const save = vi.fn((_input: DestinationInput) => Promise.reject(refusal(412, {})));
+    await renderForm(save, { destination: marked });
+    const marker = page.getByRole("checkbox", { name: "Test destination" });
+    await expect.element(marker).toBeChecked();
+    await marker.click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect.element(page.getByTestId("destination-stale")).toBeVisible();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ is_test: false });
+    await expect.element(marker).not.toBeChecked();
+  });
+
   test("shows its values and says when it was saved", async () => {
     mockReads();
     const save = vi.fn((_input: DestinationInput) => Promise.resolve(DESTINATION));
@@ -537,6 +555,7 @@ describe("a stored Destination", () => {
       .element(page.getByTestId("destination-read-only"))
       .toHaveTextContent("You can view this Destination but not change it.");
     await expect.element(page.getByLabelText("Name", { exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("checkbox", { name: "Test destination" })).toBeDisabled();
     await expect.element(page.getByTestId("stored-team")).toHaveTextContent("dev");
     await expect.element(page.getByTestId("stored-channel")).toHaveTextContent("alerts");
     await expect.element(page.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
@@ -652,6 +671,7 @@ describe("the Buttons section", () => {
     const values = {
       name: "alerts",
       owning_team_id: "",
+      is_test: false,
       mention_entries: [],
       buttons: { follows: false, items: [{ button: "snooze" as const, snooze_seconds: 0 }] },
       limiter: { limit: "5", per_seconds: "1" },
@@ -680,9 +700,11 @@ describe("the Buttons section", () => {
       ),
     );
     await expect.element(page.getByTestId("button-set")).not.toBeInTheDocument();
+    await expect.element(page.getByLabelText("Test destination")).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Save" }).click();
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0]?.[0]).not.toHaveProperty("buttons");
+    expect(save.mock.calls[0]?.[0]).not.toHaveProperty("is_test");
   });
 });
 
