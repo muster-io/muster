@@ -8080,7 +8080,8 @@ paths:
         from previewMessageTestTarget for this editor. An ordinary Destination also requires
         acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
         source. No draft content is saved. Opening does not edit, publish or change Broken.
-        Before activation only isolated development with the local fakes can exercise this path.
+        All installations return 501 until the editor gate opens. A return to an incompatible
+        registration closes access again. Recheck message_tests_ready before continuing.
         Field errors in the supplied draft use JSON pointers under /draft.
       x-permission: destinations:test
       x-listener: app
@@ -8135,6 +8136,7 @@ paths:
         Read the latest root operation and the latest operation per attempted Thread event of
         the current generation. The server can associate a verified Telegram discussion copy
         with an already confirmed channel post. This does not change a message slot.
+        After a cleanup request, read cleanup for the current removal state of all known addresses.
         Reading or restoring a session never renews it or triggers a messenger write.
         A stale source revision returns 412 even when the messenger target is unchanged.
       x-permission: destinations:test
@@ -8164,6 +8166,76 @@ paths:
           $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Limited'
+  /message-test-sessions/{session_id}/cleanup:
+    post:
+      operationId: cleanupMessageTests
+      tags:
+      - Message profiles
+      summary: Manually remove known messages of this editor session
+      description: |
+        Requires the active owner and editor, destinations:test, destinations:read,
+        templates:preview and current read access to the affected sources, including token
+        scopes. The server selects only confirmed addresses of this session. It checks the
+        actual target and permissions again at dispatch. Never supply a messenger address.
+        Attempt replies across all generations before discussion copies and Root messages.
+        Keep a parent if removing it could also remove a foreign or unresolved reply.
+        For a new request, pass cleanup_revision from the session. The server checks the
+        confirmed addresses and their revisions under the session lock before accepting
+        work. A changed set, including a late Telegram copy, or an edit returns
+        409 message_test_slot_conflict. A request with no work records no key. Replaying it
+        after such a change cannot start a removal.
+        An exact repeat of an accepted request reports current progress and can resume only
+        an already accepted attempt. It never adds addresses or repeats a started call.
+        Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+        For another deliberate cleanup, read the session again and use a fresh key.
+        Only a newly confirmed removal (removed) renews the session.
+        Neither absent nor the combined Bridge result removed_or_absent renews it.
+        A missing, foreign or expired session returns 404. A changed target, conflicting key
+        or concurrent session write returns 409. A stale source revision returns 412.
+        An inactive editor gate returns 501. No expiry action removes messenger messages.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MessageTestSessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageTestCleanupInput'
+      responses:
+        '200':
+          description: Current outcome for each known address, including any partial progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageTestCleanup'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -23964,7 +24036,7 @@ components:
     MessageTestSession:
       type: object
       required: [id, target, created_at, last_activity_at, expires_at, remaining_seconds, known_message_count,
-        root_generation, root_revision]
+        root_generation, root_revision, cleanup_revision]
       properties:
         id:
           $ref: '#/components/schemas/PublicId'
@@ -23976,7 +24048,9 @@ components:
         last_activity_at:
           type: string
           format: date-time
-          description: Opening or the most recent newly confirmed success, on the business clock.
+          description: |
+            Opening or the most recent newly confirmed send, edit or removal, on the business
+            clock. An absent or removed_or_absent result never renews this time.
         expires_at:
           type: string
           format: date-time
@@ -24014,6 +24088,99 @@ components:
             keeps the previous revision, even when that revision is zero. Omitted when empty.
           items:
             $ref: '#/components/schemas/MessageTestOperation'
+        cleanup_revision:
+          $ref: '#/components/schemas/MessageTestCleanupRevision'
+        cleanup:
+          $ref: '#/components/schemas/MessageTestCleanup'
+          description: Present after the first accepted cleanup attempt. Does not change the send and edit history.
+    MessageTestCleanupRevision:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[a-zA-Z0-9_-]+$'
+      description: |
+        Opaque revision of this session's confirmed addresses and their slot revisions,
+        including earlier generations, replaced posts and verified Telegram discussion copies.
+        Present even for an empty session. A publication with no confirmed ID adds no address.
+        Pass the value unchanged to cleanupMessageTests. It confers no authority.
+    MessageTestCleanupInput:
+      type: object
+      additionalProperties: false
+      required: [editor_id, operation_key, cleanup_revision]
+      properties:
+        editor_id:
+          $ref: '#/components/schemas/MessageTestEditorId'
+        cleanup_revision:
+          $ref: '#/components/schemas/MessageTestCleanupRevision'
+        operation_key:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[a-zA-Z0-9_-]+$'
+          description: A fresh key for this manual cleanup in the same namespace as sends and edits.
+    MessageTestCleanup:
+      type: object
+      required: [session_id, items, remaining_count, unlocated_count]
+      properties:
+        session_id:
+          $ref: '#/components/schemas/PublicId'
+        items:
+          type: array
+          description: |
+            One result per confirmed address in this session, including previous posts.
+            Replies precede Telegram discussion copies and Root messages.
+          items:
+            $ref: '#/components/schemas/MessageTestRemoval'
+        remaining_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            Unfinished known addresses, including unsupported or inaccessible ones.
+            A Telegram discussion copy counts separately here.
+        unlocated_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            Uncertain publications with no confirmed address. These may have left messages
+            behind. They are never part of items or remaining_count.
+    MessageTestRemoval:
+      type: object
+      required: [root_generation, slot, slot_revision, discussion_copy, current, state]
+      properties:
+        root_generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The generation of the original Root message.
+        slot:
+          $ref: '#/components/schemas/MessageTestSlot'
+          description: The original event, or root for a publication and its Telegram discussion copy.
+        slot_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The last confirmed revision of this address. An automatic copy has revision one.
+        discussion_copy:
+          type: boolean
+          description: True only for a verified Telegram copy in the linked discussion chat.
+        current:
+          type: boolean
+          description: This address belongs to the latest binding of the slot. Check state before offering any action.
+        state:
+          type: string
+          enum: [pending, accepted, started, removed, absent, removed_or_absent, unsupported,
+            inaccessible, retryable, unknown]
+          description: |
+            Pending means no attempt yet, including a parent kept to protect its children.
+            Accepted and started are in progress. Removed confirms deletion. Absent means
+            the message was already gone. Bridge v1 returns removed_or_absent on 204 and
+            cannot distinguish these cases. All three outcomes finish work at that address.
+            Unsupported includes a closed window and a live Mattermost root whose deletion
+            would affect the whole Thread. Inaccessible indicates a rights or ownership
+            refusal. Retryable requires a new manual request. Unknown means that the result
+            of an attempted removal could not be confirmed. Never infer success from it.
     MessageTestIntent:
       type: string
       enum: [create, update, replace]
@@ -24219,8 +24386,16 @@ components:
           type: boolean
         delete_root:
           type: boolean
+          description: |
+            False for Mattermost because deletion can also affect other people's replies.
+            A Telegram discussion copy needs separate rights in the linked group.
         delete_reply:
           type: boolean
+        delete_discussion_copy:
+          type: boolean
+          description: |
+            Telegram only. The bot may delete the automatic copy in the linked group.
+            Cleanup also requires a verified association with the original channel post.
         edit_max_age_seconds:
           type: integer
           format: int64
