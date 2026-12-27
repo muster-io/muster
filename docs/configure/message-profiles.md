@@ -219,7 +219,8 @@ puts a real message in the chosen chat.** Use a dedicated test channel with no o
 2. Return to the editor. Select **Mattermost** and the **Destination**. **Show tests only**
    filters the list. Clear it to see ordinary Destinations. Choose English as the message
    language for the examples below. After cleanup, choose **Start new** and repeat the exercise
-   in **Bridge** with its own Destination and session.
+   in **Bridge** with its own Destination and session. This keeps your preview settings, including
+   the simulated status.
 3. For Route-specific settings, open the [Route editor](#change-one-part-of-a-message) and select
    **Effective on Route**. On a Destination page, **Message profile preview** uses the saved
    Destination. Choose a Route that sends there. To send and manage a test use the editor.
@@ -234,7 +235,8 @@ and preview errors. During an upgrade the profile editor can be available before
 
 Under **Preview source**, try **Mixed statuses** to see firing and resolved Alerts. Try **Long
 content** to check **Rendering and shortening** and any assumed limits. Choose **Existing Alert
-Group** and enter its number to use available data you can read. You need both `alert-groups:read`
+Group**, enter its number to filter the list and select the matching entry under **Alert Group**.
+Check the Route name before using the data. You need both `alert-groups:read`
 and `alerts:read`. A Stored Snapshot also requires `stored-snapshots:read`. The source supplies
 values. The draft and selected Route determine how they appear. A simulated change leaves the
 original Alert Group and its Timeline untouched. If details have expired, choose another source.
@@ -265,7 +267,9 @@ or saves an example.
 
 Select **Reminder** under **Thread event**. Check the Root message and the separate reply.
 You can simulate a different status or change **Time and Alert counts**, including which Alerts
-resolved. Leave the original values for the first send.
+resolved. Before the first send on **each** Destination, set **Alert Group status** to **Use
+source value** and check that the preview shows **Firing**. This resets **Acknowledged** from
+the previous exercise.
 
 ### Compare the two exports
 
@@ -294,7 +298,7 @@ the bridge lacks, Muster explains why the layout is absent. Check the body inste
 2. Choose **Open test session**. Neither checking nor opening sends a message. Choose
    **Send Root message** once and wait for **Confirmed**. Check the 🧪 Test message in the
    channel. Choose **Send Reminder** and find it in the same Thread. Test actions are inert.
-   These sends make no live Mentions, issue no Commands and trigger no Pages or Escalations.
+   These sends make no live Mentions, issue no Commands and trigger no Pages or Escalation chains.
 3. Change **Alert Group status** to **Acknowledged**. Inspect the new preview. Choose
    **Update Root message**, then **Update Reminder**. Each success edits its original message.
    Changing the event selects a separate reply. Keep Reminder selected to edit that reply.
@@ -302,13 +306,20 @@ the bridge lacks, Muster explains why the layout is absent. Check the body inste
 
 ### Recover a test session
 
-After a connection failure, leave the tab open. Select **Check session**. If the browser lost
-the answer, the request may have stopped before acceptance or reached the messenger. Muster
-checks the session and the recorded operation when available. Reconnecting never sends a test.
+If the browser reports a lost response, leave the tab open and choose **Check session**. This
+refreshes the history without sending anything. **Confirmed** can still refer to an earlier
+send or edit. The history alone cannot tell you whether Muster accepted the key of the request
+whose response was lost. Reconnecting never repeats a request.
 
-| What you see | What to do |
+While the warning remains, normal send and edit controls may be unavailable. Restore the same
+draft, sample and event. Choose **Repeat original request** only if you still want the action.
+It reuses the original key and revision. It can send or edit for the first time if the request
+never arrived, resume an accepted request or return a recorded result. If you were replacing a
+message, review the duplicate risk again. You can also [clean up known addresses](#remove-known-test-messages)
+when offered. Confirming cleanup ends the offer to repeat the lost send.
+
+| Recorded operation | What to do |
 |---|---|
-| No result for the request | Restore the same draft, sample and event. **Repeat original request** reuses the key. It can make the first send if the request never arrived. |
 | Accepted | The messenger call has yet to start. Restore access if necessary, check again and explicitly repeat the original request when offered. |
 | In progress | Check again later. Another request cannot take over the call. |
 | Confirmed | Inspect the original message. Repeating a recorded result sends nothing. |
@@ -322,11 +333,15 @@ Changing the draft invalidates that decision. A new Root message starts a new Th
 replies. A new Reminder replaces only the current Reminder. Earlier known addresses stay in scope
 for cleanup. Without an address Muster cannot edit or remove a possible duplicate.
 
+**Before reloading**, remember that recovery requires a saved session reference in the browser's
+tab storage and exclusive control by one tab through Web Locks. If storage is blocked, Web Locks
+are unavailable or you are unsure, finish cleanup in the open tab. A separately saved sample
+cannot restore access to the session. The reference stores no sample or confirmation.
+
 Reload the same editor tab to continue after verification. A duplicate tab gets no automatic
 control. A restored tab can show the checked Destination, known message count and time left.
-Choose **Continue** to resume or **Start new** to leave the earlier messages in place. Keep
-your input separately if you may need to reconstruct it. The session reference stores no sample
-or confirmation. A changed account, lost access, changed target or expiry can prevent recovery.
+Choose **Continue** to resume or **Start new** to leave the earlier messages in place. A changed
+account, lost access, changed target or expiry can prevent recovery.
 
 ![A restored Editor test session shows its verified Destination, message count, time left and the choices Continue and Start new](../assets/screenshots/configure/message-profiles/05-restore.png){ .screenshot }
 
@@ -349,10 +364,14 @@ An unknown removal may have succeeded. Do not report it as confirmed. A fresh re
 eligible unfinished work. Missing rights, unsupported removal or age limits may leave messages in
 place. There is no automatic cleanup.
 
-If the answer is lost, check the session. **Repeat original cleanup** uses the accepted key and
-original `cleanup_revision`. It cannot add a late Telegram copy. If the selection changed before
-acceptance, review it again and make a new decision. Each new cleanup uses the fresh revision
-and a new key. Never substitute messenger IDs.
+If the browser loses the response, choose **Check session**. This reads the results without
+removing anything. Choose **Repeat original cleanup** only if you still want to remove the
+reviewed messages. It reuses the original key and `cleanup_revision`. If the first request
+never arrived and the selection is unchanged, this can **start deletion for the first time**.
+After acceptance, repeating can finish an accepted removal or show the recorded progress.
+It cannot add a late Telegram copy. If the selection changed before acceptance, review it again
+and make a new decision. Each new cleanup uses the fresh revision and a new key. Never substitute
+messenger IDs.
 
 ### Which test changes Broken?
 

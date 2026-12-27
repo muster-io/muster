@@ -12,6 +12,8 @@ files_touched:
   - web/e2e/docs-links.spec.ts
   - web/e2e/message-profile-guide.ts
   - web/e2e/message-profile-guide.spec.ts
+  - web/e2e/message-test-fakes.ts
+  - web/e2e/editor-test-fixtures.ts
   - docs/llms.txt.tmpl
   - web/src/components/destination-form.tsx
   - web/src/components/destination-form.test.tsx
@@ -51,6 +53,8 @@ issue: 1020
   **Learn more** links at the messenger Destination marker and in the Editor test session panel.
   The link suite checks navigation. A separate live spec exercises the documented input and compares
   each export to what the local fake actually received. Share its setup with the screenshot spec.
+- Share the narrow Mattermost and Bridge fake readers with the editor tests. Select only the marked
+  test messages and their own replies. Keep headers, other messages and raw responses out of diagnostics.
 
 ## Steps
 
@@ -60,7 +64,8 @@ issue: 1020
 2. Write the walkthrough and update the Bridge page and llms task list. Cover all three sources,
    ordinary and marked Destinations, source and target access, the operation states, explicit repeats,
    duplicate risk, restoration and the per-address cleanup results and limits on all four channels.
-   Distinguish the one-shot C-38 test, C-42 run and Editor test session.
+   Distinguish browser response loss from a recorded operation, state the storage and tab ownership
+   requirements for recovery and distinguish the one-shot C-38 test, C-42 run and Editor test session.
 3. Add both form links and component checks. With `make e2e-web` verify the links in
    `web/e2e/docs-links.spec.ts` and follow the guide in `web/e2e/message-profile-guide.spec.ts`.
    Use the English and Russian UI, keyboard controls and desktop and 360 px widths without overflow.
@@ -76,9 +81,12 @@ Read the webhook example from the guide itself. Try a built-in source, an existi
 and invalid and valid JSON. On Mattermost and Bridge compare the displayed Root message and Reminder
 payloads with both clipboard and download, then match each to the actual editor request recorded by
 the fake. Normalize only dynamic addresses, the test mark and inactive controls. Compare actual IDs
-and edits, and verify the unsupported reply decision, cancellation, explicit replacement, a lost
-response and manual cleanup with the reviewed revision. Verify no extra sends, change to Broken,
-new Alert Group or action on the example. No contact with real messengers or the public site.
+and edits, and verify the unsupported reply decision, cancellation and explicit replacement.
+After losing a send or cleanup response before and after acceptance, use **Check session** and
+verify no writes before the explicit repeat with the original request, key and revision. Switch
+from Mattermost to Bridge in the same tab and reset the simulated status before sending.
+Verify no extra sends, change to Broken, new Alert Group or action on the example. Use a synthetic
+header marker to verify failure messages omit fake data. No contact with real messengers or the public site.
 
 Check the localized accessible names, versioned anchors, new tab and absence of a Referer from each
 form. After the build rerun the link cases with the test-only `MUSTER_E2E_DOCS_SITE` set to the

@@ -34,6 +34,14 @@ import {
   useGuideExample,
 } from "./message-profile-guide";
 import {
+  bridgeMessages,
+  type EditorCall,
+  editorCreates,
+  editorDeletes,
+  markedCreates,
+  nativePosts,
+} from "./message-test-fakes";
+import {
   type Api,
   adminApi,
   alertGroupOf,
@@ -45,7 +53,6 @@ import {
   fakeIntegration,
   fam,
   fbr,
-  fmm,
   notify,
   scalar,
   watchCsp,
@@ -127,6 +134,7 @@ async function exerciseSources(page: Page, ru: boolean) {
     return !!input.source?.alertmanager && input.simulation?.event === "reminder";
   });
   await useGuideExample(page);
+  await expect(page.locator("#preview-status")).toHaveValue("");
   const response = await ready;
   expect(response.status()).toBe(200);
   const draft: MessageProfileDraft = response.request().postDataJSON();
@@ -134,7 +142,12 @@ async function exerciseSources(page: Page, ru: boolean) {
     true,
   );
   const result: MessageProfilePreview = await response.json();
-  expect(result.state).toMatchObject({ firing_count: 1, resolved_count: 0, language: "en" });
+  expect(result.state).toMatchObject({
+    firing_count: 1,
+    resolved_count: 0,
+    language: "en",
+    status: "firing",
+  });
   if (!result.technical || !result.reply) throw new Error("Missing Root message or Reminder");
   expect(result.reply.thread_event.kind).toBe("reminder");
   return { draft, root: result.technical.payload, reply: result.reply.technical.payload };
@@ -162,26 +175,40 @@ async function compareExport(page: Page, section: Locator, expected: unknown, ru
   await expectNoHorizontalScroll(page);
 }
 
-interface Call {
-  path: string;
-  method: string;
-  body: string;
-  status: number;
-}
+const creates = (channel: GuideChannel, root?: string) => editorCreates(channel, practice, root);
 
-async function creates(channel: GuideChannel) {
-  const native = channel === "mattermost";
-  const requests = native
-    ? await fmm<Call[]>("GET", "/requests")
-    : await fbr<Call[]>("GET", "/requests");
-  return requests.filter(
-    (request) =>
-      request.method === "POST" &&
-      (native
-        ? request.path === "/api/v4/posts"
-        : /^\/v1\/messages(?:\/[^/]+\/thread-replies)?$/.test(request.path)),
-  );
-}
+test("profile guide filters fake calls without exposing headers or unrelated bodies", async () => {
+  const probe = "GuideHeaderProbe7";
+  const body = JSON.stringify({ message: practice });
+  const entry = {
+    method: "POST",
+    path: "/api/v4/posts",
+    status: 201,
+    body,
+    headers: { "X-Probe": [probe] },
+  };
+  const log = JSON.stringify([entry, { ...entry, body: JSON.stringify({ message: probe }) }]);
+  const filtered = await markedCreates(new Response(log), "mattermost", practice);
+  expect(filtered.length).toBe(1);
+  expect(filtered[0]?.body === body).toBe(true);
+  expect(JSON.stringify(filtered).includes(probe)).toBe(false);
+  for (const error of [
+    new Response(log, { status: 503 }),
+    new Response(JSON.stringify([{ ...entry, status: probe }])),
+    new Response(JSON.stringify([{ ...entry, body: practice + probe }])),
+  ]) {
+    let safe = false;
+    try {
+      await markedCreates(error, "mattermost", practice);
+    } catch (reason) {
+      safe =
+        reason instanceof Error &&
+        !reason.message.includes(probe) &&
+        !reason.message.includes(practice);
+    }
+    expect(safe).toBe(true);
+  }
+});
 
 // Only the test mark and the inert controls differ from the preview for
 // this public sample. Never include an entire messenger request in a diff.
@@ -209,14 +236,19 @@ function unmark(value: unknown, parent = ""): unknown {
 
 function compareRequest(
   channel: GuideChannel,
-  request: Call | undefined,
+  request: EditorCall | undefined,
   expected: unknown,
   root?: string,
 ) {
   if (!request) throw new Error("Missing messenger request");
   expect(Math.floor(request.status / 100)).toBe(2);
   expect(request.body.includes("🧪 Test message")).toBe(true);
-  const body = object.parse(JSON.parse(request.body));
+  let body: Record<string, unknown>;
+  try {
+    body = object.parse(JSON.parse(request.body));
+  } catch {
+    throw new Error("Invalid editor request");
+  }
   if (channel === "mattermost" && root) {
     expect(body.root_id === root).toBe(true);
     body.root_id = "preview";
@@ -227,10 +259,10 @@ function compareRequest(
     );
     if (root) {
       expect(request.path === "/v1/messages/" + root + "/thread-replies").toBe(true);
-      expect(body.thread_ref).toBeNull();
+      expect(body.thread_ref === null).toBe(true);
       body.thread_ref = "preview";
     } else {
-      expect(body.kind).toBe("test");
+      expect(body.kind === "test").toBe(true);
       body.kind = "root";
     }
   }
@@ -240,33 +272,19 @@ function compareRequest(
   ).toBe(true);
 }
 
-interface Recorded {
-  id: string;
-  edits?: unknown[] | null;
-}
-
 async function posted(channel: GuideChannel) {
   if (channel === "mattermost") {
-    const posts = await fmm<(Recorded & { root_id: string; delete_at: number; props: unknown })[]>(
-      "GET",
-      "/posts",
-    );
-    const root = posts
-      .filter((p) => !p.root_id && JSON.stringify(p.props).includes(practice))
-      .at(-1);
+    const root = (await nativePosts(practice)).at(-1);
     if (!root) throw new Error("Missing Mattermost Root message");
     return {
       post: root,
       deleted: !!root.delete_at,
-      replies: posts.filter((p) => p.root_id === root.id && !p.delete_at),
+      replies: await nativePosts(practice, root.id),
     };
   }
-  const all = await fbr<
-    (Recorded & { envelope: { body: string }; deleted: boolean; replies: Recorded[] | null })[]
-  >("GET", "/messages");
-  const post = all.filter((p) => p.envelope.body.includes(practice)).at(-1);
+  const post = (await bridgeMessages(practice)).at(-1);
   if (!post) throw new Error("Missing Bridge Root message");
-  return { post, deleted: post.deleted, replies: post.replies ?? [] };
+  return { post, deleted: post.deleted, replies: post.replies };
 }
 
 async function operation(page: Page, label: string, ru: boolean, refused = false) {
@@ -284,12 +302,56 @@ async function operation(page: Page, label: string, ru: boolean, refused = false
   return result;
 }
 
-async function recoverRoot(page: Page, channel: GuideChannel, ru: boolean, count: number) {
+async function checkAfterLoss(
+  page: Page,
+  ru: boolean,
+  repeat: string,
+  writes: string[],
+  expected: number,
+) {
+  const action = editorAction(page, repeat);
+  const warning = ru ? "Браузер не получил ответ" : "The browser lost the response";
+  await expect(action).toBeVisible({ timeout: 45_000 });
+  await expect(testPanel(page).getByRole("alert")).toContainText(warning);
+  const read = page.waitForResponse((res) => {
+    const path = new URL(res.url()).pathname;
+    return (
+      res.request().method() === "GET" &&
+      path.startsWith(sessions) &&
+      !path.slice(sessions.length).includes("/")
+    );
+  });
+  await activate(editorAction(page, ru ? "Проверить сеанс" : "Check session"));
+  const response = await read;
+  expect(response.status()).toBe(200);
+  const session: MessageTestSession = await response.json();
+  await expect(action).toBeVisible({ timeout: 45_000 });
+  await expect(testPanel(page).getByRole("alert")).toContainText(warning);
+  await expect(
+    editorAction(page, ru ? "Отправить · Корневое сообщение" : "Send Root message"),
+  ).toHaveCount(0);
+  await expect(
+    editorAction(page, ru ? "Обновить · Корневое сообщение" : "Update Root message"),
+  ).toHaveCount(0);
+  expect(writes.length).toBe(expected);
+  return session;
+}
+
+async function recoverRoot(
+  page: Page,
+  channel: GuideChannel,
+  ru: boolean,
+  count: number,
+  writes: string[],
+  previous?: MessageTestOperation,
+) {
   // Abort at the browser boundary on either side of acceptance. Keep the
   // interceptor installed while the resulting session read is in flight.
   let committed: string | undefined;
   let interrupted = false;
-  await page.route("**/message-test-sessions/*/operations", async (route) => {
+  const before = writes.length;
+  const pattern = "**/message-test-sessions/*/operations";
+  await page.route(pattern, async (route) => {
     if (interrupted) return route.continue();
     interrupted = true;
     if (channel === "bridge") {
@@ -301,34 +363,117 @@ async function recoverRoot(page: Page, channel: GuideChannel, ru: boolean, count
     }
     return route.abort("failed");
   });
-  await activate(editorAction(page, ru ? "Отправить · Корневое сообщение" : "Send Root message"));
+  const send = ru ? "Отправить · Корневое сообщение" : "Send Root message";
+  await activate(editorAction(page, previous ? "Update Root message" : send));
   const repeat = ru ? "Повторить исходный запрос" : "Repeat original request";
-  await expect(editorAction(page, repeat)).toBeVisible({ timeout: 45_000 });
+  const checked = await checkAfterLoss(page, ru, repeat, writes, before + 1);
   expect(interrupted).toBe(true);
-  expect((await creates(channel)).length).toBe(count + (committed ? 1 : 0));
+  expect(checked.last_operation?.id).toBe(previous?.id ?? committed);
+  if (previous) {
+    // The browser missed this edit before acceptance. The visible Confirmed
+    // belongs to the earlier send, even after an explicit session check.
+    await expect(page.getByTestId("editor-test-operation").first()).toContainText("Confirmed.");
+    expect((await posted(channel)).post.edits?.length ?? 0).toBe(0);
+  }
+  expect((await creates(channel)).length).toBe(count + (committed || previous ? 1 : 0));
   const result = await operation(page, repeat, ru);
+  await page.unroute(pattern);
   if (committed) expect(result.id).toBe(committed);
+  if (previous) expect(result.id).not.toBe(previous.id);
   expect((await creates(channel)).length).toBe(count + 1);
   return result;
 }
 
-async function cleanup(page: Page, ru: boolean, id: string) {
+async function cleanup(
+  page: Page,
+  ru: boolean,
+  id: string,
+  channel: GuideChannel,
+  writes: string[],
+) {
+  const saved = await posted(channel);
+  const ids = [saved.post.id, ...saved.replies.map((reply) => reply.id)];
+  // Lose the request before acceptance on Mattermost and only the response
+  // on Bridge. The live Mattermost root is never eligible for removal.
+  const accepted = channel === "bridge";
+  const eligible = saved.replies.length + (channel === "mattermost" ? 0 : 1);
+  expect(await editorDeletes(channel, ids)).toBe(0);
   const read = page.waitForResponse(
     (res) => new URL(res.url()).pathname === sessions + id && res.request().method() === "GET",
   );
   await activate(editorAction(page, ru ? "Проверить перед очисткой" : "Review cleanup"));
   const fresh: MessageTestSession = await (await read).json();
+  const before = writes.length;
+  const original: { input?: MessageTestCleanupInput; result?: MessageTestCleanup } = {};
+  const pattern = "**" + sessions + id + "/cleanup";
+  await page.route(pattern, async (route) => {
+    if (original.input) return route.continue();
+    original.input = route.request().postDataJSON();
+    if (accepted) {
+      const recorded = await route.fetch();
+      expect(recorded.status()).toBe(200);
+      original.result = await recorded.json();
+    }
+    return route.abort("failed");
+  });
+  await activate(editorAction(page, ru ? "Удалить тестовые сообщения" : "Remove test messages"));
+  const repeat = ru ? "Повторить исходную очистку" : "Repeat original cleanup";
+  const checked = await checkAfterLoss(page, ru, repeat, writes, before + 1);
+  expect(checked.id).toBe(id);
+  expect(original.input?.cleanup_revision === fresh.cleanup_revision).toBe(true);
+  expect(!!original.result).toBe(accepted);
+  expect(isDeepStrictEqual(checked.cleanup, original.result)).toBe(true);
+  expect(await editorDeletes(channel, ids)).toBe(accepted ? eligible : 0);
   const result = page.waitForResponse(
     (res) => new URL(res.url()).pathname === sessions + id + "/cleanup",
   );
-  await activate(editorAction(page, ru ? "Удалить тестовые сообщения" : "Remove test messages"));
+  await activate(editorAction(page, repeat));
   const response = await result;
   expect(response.status()).toBe(200);
   const input: MessageTestCleanupInput = response.request().postDataJSON();
-  expect(input.cleanup_revision === fresh.cleanup_revision).toBe(true);
+  expect(isDeepStrictEqual(input, original.input)).toBe(true);
   const outcome: MessageTestCleanup = await response.json();
+  if (original.result) expect(isDeepStrictEqual(outcome, original.result)).toBe(true);
+  await expect(editorAction(page, repeat)).toHaveCount(0);
   await expect(page.getByTestId("editor-test-cleanup")).toBeVisible();
+  await page.unroute(pattern);
+  expect(writes.length).toBe(before + 2);
+  expect(await editorDeletes(channel, ids)).toBe(eligible);
   return outcome;
+}
+
+async function switchToBridge(page: Page, previous: string, writes: string[]) {
+  const total = writes.length;
+  const count = (await creates("bridge")).length;
+  const before = await state(setup.targets.bridge);
+  await activate(editorAction(page, "Start new"));
+  await expect(editorAction(page, "Check test address")).toBeVisible();
+  await activate(page.getByRole("tab", { name: "Bridge", exact: true }));
+  await page.locator("#profile-target").selectOption(setup.targets.bridge);
+  const status = page.locator("#preview-status");
+  await expect(status).toHaveValue("acknowledged");
+  const heading = page.getByTestId("simulation-state").locator("strong");
+  await expect(heading).toHaveText("Acknowledged · EN");
+  await status.selectOption({ label: "Use source value" });
+  await expect(heading).toHaveText("Firing · EN");
+  await expect(page.locator("#preview-event")).toHaveValue("reminder");
+  expect((await page.locator("#preview-json").inputValue()) === (await guideExample())).toBe(true);
+  expect(writes.length).toBe(total);
+  const checked = await checkGuideAddress(page, false, false);
+  expect(checked.destination_id).toBe(setup.targets.bridge);
+  const first = await operation(page, "Send Root message", false);
+  expect(first.session_id).not.toBe(previous);
+  expect((await creates("bridge")).length).toBe(count + 1);
+  const result = await cleanup(page, false, first.session_id, "bridge", writes);
+  expect(result.items.map((item) => item.state)).toEqual(["removed_or_absent"]);
+  expect(writes.slice(total)).toEqual([
+    "/api/v1/message-test-targets/preview",
+    "/api/v1/message-test-sessions",
+    sessions + first.session_id + "/operations",
+    sessions + first.session_id + "/cleanup",
+    sessions + first.session_id + "/cleanup",
+  ]);
+  expect(await state(setup.targets.bridge)).toEqual(before);
 }
 
 for (const [channel, ru, refused] of [
@@ -385,7 +530,7 @@ for (const [channel, ru, refused] of [
       expect(checked.destination_id).toBe(target);
       expect(checked.capabilities.edit_reply).toBe(!refused);
       expect((await creates(channel)).length).toBe(count);
-      const first = await recoverRoot(page, channel, ru, count);
+      const first = await recoverRoot(page, channel, ru, count, writes);
       expect(isDeepStrictEqual(submissions[0], submissions[1])).toBe(true);
       const reply = await operation(page, ru ? "Отправить · Напоминание" : "Send Reminder", ru);
       expect([first.slot, reply.slot]).toEqual(["root", "reminder"]);
@@ -395,7 +540,7 @@ for (const [channel, ru, refused] of [
       const saved = await posted(channel);
       const rootID = saved.post.id;
       expect(saved.replies.length).toBe(1);
-      const calls = (await creates(channel)).slice(count);
+      const calls = (await creates(channel, rootID)).slice(count);
       expect(calls.length).toBe(2);
       compareRequest(channel, calls[0], sample.root);
       compareRequest(channel, calls[1], sample.reply, rootID);
@@ -404,11 +549,11 @@ for (const [channel, ru, refused] of [
       await expect(page.getByTestId("simulation-state")).toContainText(
         ru ? "Подтверждена" : "Acknowledged",
       );
-      const edit = await operation(
-        page,
-        ru ? "Обновить · Корневое сообщение" : "Update Root message",
-        ru,
-      );
+      const native = channel === "mattermost";
+      const edit = native
+        ? await recoverRoot(page, channel, ru, count, writes, first)
+        : await operation(page, ru ? "Обновить · Корневое сообщение" : "Update Root message", ru);
+      if (native) expect(isDeepStrictEqual(submissions[3], submissions[4])).toBe(true);
       expect(edit.slot_revision).toBe(2);
       const child = await operation(
         page,
@@ -428,7 +573,7 @@ for (const [channel, ru, refused] of [
         const total = writes.length;
         await activate(editorAction(page, "Cancel"));
         expect(writes).toHaveLength(total);
-        expect((await creates(channel)).length).toBe(count + 2);
+        expect((await creates(channel, rootID)).length).toBe(count + 2);
         await activate(review);
         await operation(page, "Send new · Reminder", ru);
         const replacement = submissions.at(-1);
@@ -442,8 +587,7 @@ for (const [channel, ru, refused] of [
         expect(updated.replies[0]?.edits?.length).toBe(1);
       }
       await expectNoHorizontalScroll(page);
-      const result = await cleanup(page, ru, first.session_id);
-      const native = channel === "mattermost";
+      const result = await cleanup(page, ru, first.session_id, channel, writes);
       expect(result.items.map((item) => item.state)).toEqual(
         native
           ? ["removed", "unsupported"]
@@ -453,14 +597,18 @@ for (const [channel, ru, refused] of [
       const final = await posted(channel);
       expect(final.deleted).toBe(!native);
       expect(final.replies.length).toBe(0);
-      expect((await creates(channel)).length).toBe(count + (refused ? 3 : 2));
+      expect((await creates(channel, rootID)).length).toBe(count + (refused ? 3 : 2));
       expect(writes).toEqual([
         "/api/v1/message-test-targets/preview",
         "/api/v1/message-test-sessions",
-        ...Array<string>(refused ? 6 : 5).fill(sessions + first.session_id + "/operations"),
+        ...Array<string>(refused || native ? 6 : 5).fill(
+          sessions + first.session_id + "/operations",
+        ),
+        sessions + first.session_id + "/cleanup",
         sessions + first.session_id + "/cleanup",
       ]);
       expect(await state(target)).toEqual(before);
+      if (native) await switchToBridge(page, first.session_id, writes);
       expect(csp).toEqual([]);
       await expectNoHorizontalScroll(page);
     },

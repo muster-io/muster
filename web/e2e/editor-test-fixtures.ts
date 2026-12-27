@@ -15,6 +15,7 @@ import type {
   RoutePolicy,
 } from "../src/api/gen/model";
 import { dropPayloads, quietBridge } from "./message-payload-fixtures";
+import { bridgeMessages, editorCreates, nativePosts } from "./message-test-fakes";
 import {
   type Api,
   alertGroupOf,
@@ -209,23 +210,8 @@ export async function dropEditor(admin: Api) {
   await dropPayloads(admin, marker);
 }
 
-interface Post {
-  id: string;
-  root_id: string;
-  delete_at: number;
-  props: unknown;
-  edits: unknown[] | null;
-}
-
-export async function mattermostRoots() {
-  const posts = await fmm<Post[]>("GET", "/posts");
-  return posts.filter((post) => !post.root_id && JSON.stringify(post.props).includes(marker));
-}
-
-export async function mattermostReplies(root: string) {
-  const posts = await fmm<Post[]>("GET", "/posts");
-  return posts.filter((post) => post.root_id === root && !post.delete_at);
-}
+export const mattermostRoots = () => nativePosts(marker);
+export const mattermostReplies = (root: string) => nativePosts(marker, root);
 
 export async function slackThreads() {
   const posts = await fsl<
@@ -234,30 +220,10 @@ export async function slackThreads() {
   return posts.filter((post) => post.text.includes(marker));
 }
 
-export async function bridgePosts() {
-  const posts = await fbr<{ id: string; envelope: { body: string }; deleted: boolean }[] | null>(
-    "GET",
-    "/messages",
-  );
-  return (posts ?? []).filter((post) => post.envelope.body.includes(marker));
-}
+export const bridgePosts = () => bridgeMessages(marker);
 
 export async function creates(channel: "bridge" | "mattermost") {
-  const list = channel === "bridge" ? await fbr("GET", "/requests") : await fmm("GET", "/requests");
-  const requests = z
-    .array(
-      z.object({
-        method: z.string(),
-        path: z.string(),
-        body: z.string(),
-        status: z.number(),
-      }),
-    )
-    .parse(list);
-  const endpoint = channel === "bridge" ? "/v1/messages" : "/api/v4/posts";
-  return requests
-    .filter((r) => r.path === endpoint && r.method === "POST" && r.body.includes(marker))
-    .map((r) => r.status);
+  return (await editorCreates(channel, marker)).map((request) => request.status);
 }
 
 const telegramGroup = -1001000000002;
