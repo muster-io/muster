@@ -125,6 +125,10 @@ afterEach(() => {
 test("an ordinary session opens only with the checked proof, same draft and explicit consent", async () => {
   const ordinary = { ...checked, is_test: false, confirmation_required: true };
   await show((path) => (path === targetPath ? reply(200, ordinary) : undefined));
+  const help = page.getByRole("link", {
+    name: "Learn more: Previewing and testing a draft (opens in a new tab)",
+  });
+  await expect.element(help).toHaveAttribute("data-docs", "field.editor_test");
   await check().click();
   await expect.element(start()).toBeDisabled();
   expect(writes()).toHaveLength(1);

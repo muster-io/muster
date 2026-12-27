@@ -298,6 +298,8 @@ enrolment of a limited session, the page about a missing Permission, and empty s
 | Route, Route profile · Urgent | `field.route_profile` · `field.urgent` | `concepts/routes-and-group-keys.md#route-profiles` · `#urgent` | S-109 |
 | Route, message template | `field.template` | `configure/messages-and-templates.md#the-template-language` | S-109 |
 | Destination, Mentions | `field.mentions` | `concepts/mentions.md#mention-entries` | S-143 |
+| Messenger Destination, Test destination | `field.test_destination` | `configure/message-profiles.md#choose-a-test-destination` | S-291 |
+| Message profile editor, Editor test session | `field.editor_test` | `configure/message-profiles.md#preview-and-test-a-draft` | S-291 |
 | Destination, What each messenger supports | `field.mention_support` | `concepts/mentions.md#what-each-messenger-supports` | S-143 |
 | Team, How to mention the Team | `field.team_mentions` | `concepts/teams.md#team-mentions` | S-143 |
 | Route, delivery (Loud and Quiet) | `field.loud_quiet` | `concepts/loud-and-quiet.md` | S-109 |

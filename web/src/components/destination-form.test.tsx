@@ -525,6 +525,10 @@ describe("a stored Destination", () => {
     const save = vi.fn((_input: DestinationInput) => Promise.reject(refusal(412, {})));
     await renderForm(save, { destination: marked });
     const marker = page.getByRole("checkbox", { name: "Test destination" });
+    const help = page.getByRole("link", {
+      name: "Learn more: Choosing a test Destination (opens in a new tab)",
+    });
+    await expect.element(help).toHaveAttribute("data-docs", "field.test_destination");
     await expect.element(marker).toBeChecked();
     await marker.click();
     await page.getByRole("button", { name: "Save" }).click();
@@ -701,6 +705,9 @@ describe("the Buttons section", () => {
     );
     await expect.element(page.getByTestId("button-set")).not.toBeInTheDocument();
     await expect.element(page.getByLabelText("Test destination")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: /Choosing a test Destination/ }))
+      .not.toBeInTheDocument();
     await page.getByRole("button", { name: "Save" }).click();
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0]?.[0]).not.toHaveProperty("buttons");

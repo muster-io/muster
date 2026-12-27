@@ -109,6 +109,13 @@
 4. Check [Bridge capabilities]({{page "messengers/write-a-bridge.md#render-the-structured-layout"}}) and [Terraform and OpenTofu]({{page "configure/message-profiles.md#terraform-and-opentofu"}}) for clients you use.
 5. Finished when [new Alert Groups]({{page "configure/message-profiles.md#verify-the-result-with-alerts"}}) use the chosen profiles and the earlier Alert Group still uses its own heading and Thread.
 
+### Preview and test a draft
+
+1. [Choose a test Destination]({{page "configure/message-profiles.md#choose-a-test-destination"}}). Verify the actual address and use a dedicated chat.
+2. [Paste the Alertmanager JSON example]({{page "configure/message-profiles.md#try-the-three-preview-sources"}}). Select Reminder and [compare the exports]({{page "configure/message-profiles.md#compare-the-two-exports"}}) for both messages.
+3. [Send and edit a test]({{page "configure/message-profiles.md#send-and-edit-a-test"}}). [Recover a test session]({{page "configure/message-profiles.md#recover-a-test-session"}}) before deciding whether to repeat or replace.
+4. Finished when you have [reviewed cleanup]({{page "configure/message-profiles.md#remove-known-test-messages"}}) for each confirmed address. {{quote "docs/configure/message-profiles.md" "There is no automatic cleanup."}}
+
 ### Automate through the API
 
 1. [API]({{page "reference/api.md"}}): the conventions of the API and its tokens. {{quote "docs/reference/api.md" "Scripts send a Personal access token (`mstr_pat_`) or a Service account token (`mstr_sat_`) as a bearer token."}} [Sign-in]({{page "sign-in/index.md#ways-to-sign-in"}}) describes both.
